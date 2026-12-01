@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.AddLocationAlt
 import androidx.compose.material.icons.outlined.CenterFocusStrong
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.SquareFoot
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.CircularProgressIndicator
@@ -120,6 +121,10 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     val document by viewModel.document.collectAsStateWithLifecycle()
     val pages by viewModel.pages.collectAsStateWithLifecycle()
     val pins by viewModel.pins.collectAsStateWithLifecycle()
+    val photoCounts by viewModel.photoCounts.collectAsStateWithLifecycle()
+    val fields by viewModel.fields.collectAsStateWithLifecycle()
+    val addingPhoto by viewModel.addingPhoto.collectAsStateWithLifecycle()
+    var photoViewerIndex by remember { mutableStateOf<Int?>(null) }
 
     var page by rememberSaveable { mutableIntStateOf(0) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -141,6 +146,7 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     val pageH = pageW / aspect
     val pagePins = pins.filter { it.pageIndex == page && (statusFilter == null || it.status == statusFilter) }
     val selected = pins.firstOrNull { it.id == selectedId }
+    LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
 
     suspend fun animateView(targetZoom: Float, targetPan: Offset) {
         val z0 = zoom
@@ -392,6 +398,7 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                 VerticalDivider()
                 PinList(
                     pins = pins,
+                    photoCounts = photoCounts,
                     filter = statusFilter,
                     onFilter = { statusFilter = it },
                     onSelect = { focusPin(it) },
@@ -405,6 +412,7 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
         ModalBottomSheet(onDismissRequest = { showList = false }) {
             PinList(
                 pins = pins,
+                photoCounts = photoCounts,
                 filter = statusFilter,
                 onFilter = { statusFilter = it },
                 onSelect = { showList = false; focusPin(it) },
@@ -419,8 +427,18 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
             scrimColor = Color.Transparent,
         ) {
+            val photos by remember(selected.id) { viewModel.photosOf(selected.id) }.collectAsStateWithLifecycle(emptyList())
+            val values by remember(selected.id) { viewModel.valuesOf(selected.id) }.collectAsStateWithLifecycle(emptyMap())
             PinSheet(
                 pin = selected,
+                photos = photos,
+                fields = fields,
+                values = values,
+                addingPhoto = addingPhoto,
+                newCameraTarget = viewModel::newCameraTarget,
+                onAddPhotos = { uris, cleanup -> viewModel.addPhotos(selected.id, uris, cleanup) },
+                onOpenPhoto = { photoViewerIndex = it },
+                onFieldChange = { fieldId, value -> viewModel.setFieldValue(selected.id, fieldId, value) },
                 onChange = viewModel::updatePin,
                 onDelete = {
                     val removed = selected
@@ -428,10 +446,19 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                     selectedId = null
                     scope.launch {
                         val r = snackbar.showSnackbar("Observación ${removed.number} eliminada", actionLabel = "Deshacer")
-                        if (r == SnackbarResult.ActionPerformed) viewModel.restorePin(removed)
+                        if (r == SnackbarResult.ActionPerformed) viewModel.restorePin(removed) else viewModel.purgeDeleted()
                     }
                 },
             )
+            photoViewerIndex?.let { start ->
+                PhotoViewer(
+                    photos = photos,
+                    startIndex = start,
+                    onCaption = viewModel::updateCaption,
+                    onDelete = viewModel::deletePhoto,
+                    onDismiss = { photoViewerIndex = null },
+                )
+            }
         }
     }
 }
@@ -466,6 +493,7 @@ private fun PageStrip(pageCount: Int, current: Int, onSelect: (Int) -> Unit) {
 @Composable
 private fun PinList(
     pins: List<PinEntity>,
+    photoCounts: Map<String, Int>,
     filter: PinStatus?,
     onFilter: (PinStatus?) -> Unit,
     onSelect: (PinEntity) -> Unit,
@@ -498,6 +526,15 @@ private fun PinList(
                     headlineContent = { Text(pin.title.ifBlank { "Sin título" }, maxLines = 1) },
                     supportingContent = {
                         Text("Pág. ${pin.pageIndex + 1} · ${pin.status.label()}" + if (pin.note.isNotBlank()) " · ${pin.note}" else "", maxLines = 1)
+                    },
+                    trailingContent = {
+                        photoCounts[pin.id]?.let { n ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.PhotoCamera, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.width(4.dp))
+                                Text("$n", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     },
                 )
             }

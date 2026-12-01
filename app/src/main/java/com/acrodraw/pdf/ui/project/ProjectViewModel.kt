@@ -10,6 +10,9 @@ import com.acrodraw.pdf.data.db.PinDao
 import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.data.db.ProjectDao
 import com.acrodraw.pdf.data.db.SpecialtyDao
+import com.acrodraw.pdf.data.db.CustomFieldDao
+import com.acrodraw.pdf.data.db.CustomFieldEntity
+import com.acrodraw.pdf.data.db.FieldType
 import com.acrodraw.pdf.data.db.SpecialtyEntity
 import com.acrodraw.pdf.data.pdf.PdfImporter
 import com.acrodraw.pdf.data.pdf.PrepareResult
@@ -35,6 +38,7 @@ class ProjectViewModel @Inject constructor(
     private val documentDao: DocumentDao,
     pinDao: PinDao,
     private val specialtyDao: SpecialtyDao,
+    private val fieldDao: CustomFieldDao,
     private val importer: PdfImporter,
     private val documents: DocumentRepository,
 ) : ViewModel() {
@@ -56,6 +60,24 @@ class ProjectViewModel @Inject constructor(
             .map { d -> DocumentSummary(d, byDoc[d.id].orEmpty().associate { it.status to it.n }) }
         buildFolderTree(specialties, summaries)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Campos adicionales de los pines de este proyecto. */
+    val fields = fieldDao.observeByProject(projectId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun saveField(existing: CustomFieldEntity?, name: String, type: FieldType, options: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            fieldDao.upsert(
+                existing?.copy(name = name.trim(), type = type, options = options.trim())
+                    ?: CustomFieldEntity(projectId = projectId, name = name.trim(), type = type, options = options.trim(), sortOrder = fieldDao.nextOrder(projectId)),
+            )
+        }
+    }
+
+    /** Borra el campo y sus valores en todos los pines. */
+    fun deleteField(field: CustomFieldEntity) {
+        viewModelScope.launch { fieldDao.delete(field) }
+    }
 
     private val _busy = MutableStateFlow(false)
     val busy = _busy.asStateFlow()

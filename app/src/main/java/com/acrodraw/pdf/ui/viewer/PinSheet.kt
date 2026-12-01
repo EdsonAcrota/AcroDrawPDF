@@ -44,6 +44,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.acrodraw.pdf.data.db.PinEntity
+import com.acrodraw.pdf.data.db.CustomFieldEntity
+import com.acrodraw.pdf.data.db.PhotoEntity
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.draw.clip
+import java.io.File
 import com.acrodraw.pdf.data.db.PinPriority
 import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.ui.components.PinMarker
@@ -63,7 +75,28 @@ private fun PinPriority.label() = when (this) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PinSheet(pin: PinEntity, onChange: (PinEntity) -> Unit, onDelete: () -> Unit) {
+fun PinSheet(
+    pin: PinEntity,
+    photos: List<PhotoEntity>,
+    fields: List<CustomFieldEntity>,
+    values: Map<String, String>,
+    addingPhoto: Boolean,
+    onChange: (PinEntity) -> Unit,
+    onDelete: () -> Unit,
+    newCameraTarget: () -> Pair<File, Uri>,
+    onAddPhotos: (List<Uri>, File?) -> Unit,
+    onOpenPhoto: (Int) -> Unit,
+    onFieldChange: (fieldId: String, value: String) -> Unit,
+) {
+    var cameraFile by remember { mutableStateOf<File?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val f = cameraFile
+        if (ok && f != null) onAddPhotos(listOf(Uri.fromFile(f)), f) else f?.delete()
+        cameraFile = null
+    }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
+        onAddPhotos(uris, null)
+    }
     val current by rememberUpdatedState(pin)
     var title by remember(pin.id) { mutableStateOf(pin.title) }
     var note by remember(pin.id) { mutableStateOf(pin.note) }
@@ -128,25 +161,57 @@ fun PinSheet(pin: PinEntity, onChange: (PinEntity) -> Unit, onDelete: () -> Unit
             modifier = Modifier.fillMaxWidth(),
         )
 
-        SectionLabel("Fotos")
+        SectionLabel(if (photos.isEmpty()) "Fotos" else "Fotos (${photos.size})")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = {}, enabled = false, modifier = Modifier.weight(1f)) {
+            FilledTonalButton(
+                onClick = {
+                    val (file, uri) = newCameraTarget()
+                    cameraFile = file
+                    camera.launch(uri)
+                },
+                modifier = Modifier.weight(1f),
+            ) {
                 Icon(Icons.Outlined.PhotoCamera, null)
                 Spacer(Modifier.width(8.dp))
                 Text("Tomar foto")
             }
-            OutlinedButton(onClick = {}, enabled = false, modifier = Modifier.weight(1f)) {
+            OutlinedButton(
+                onClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                modifier = Modifier.weight(1f),
+            ) {
                 Icon(Icons.Outlined.PhotoLibrary, null)
                 Spacer(Modifier.width(8.dp))
                 Text("Galería")
             }
         }
-        Text(
-            "Las fotos y los campos adicionales llegan en la fase 2.",
-            Modifier.padding(top = 8.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (photos.isNotEmpty() || addingPhoto) {
+            Spacer(Modifier.height(12.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(photos, key = { _, p -> p.id }) { i, photo ->
+                    PhotoThumb(photo, Modifier.size(104.dp).clip(MaterialTheme.shapes.medium).clickable { onOpenPhoto(i) })
+                }
+                if (addingPhoto) item {
+                    Box(Modifier.size(104.dp).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainerHighest), Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(28.dp))
+                    }
+                }
+            }
+        }
+
+        if (fields.isNotEmpty()) {
+            SectionLabel("Campos adicionales")
+            fields.forEach { field ->
+                CustomFieldInput(pin.id, field, values[field.id].orEmpty()) { onFieldChange(field.id, it) }
+                Spacer(Modifier.height(8.dp))
+            }
+        } else {
+            Text(
+                "Puedes definir campos adicionales (partida, contratista…) en el menú del proyecto.",
+                Modifier.padding(top = 16.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Spacer(Modifier.height(8.dp))
     }
 }

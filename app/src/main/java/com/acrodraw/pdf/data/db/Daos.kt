@@ -184,3 +184,24 @@ interface CustomFieldDao {
     @Query("DELETE FROM custom_field_values WHERE pinId = :pinId AND fieldId = :fieldId")
     suspend fun clearValue(pinId: String, fieldId: String)
 }
+
+@Dao
+interface MeasureDao {
+    @Query("SELECT * FROM page_scales WHERE documentId = :documentId")
+    fun observeScales(documentId: String): Flow<List<PageScaleEntity>>
+
+    @Upsert
+    suspend fun upsertScale(scale: PageScaleEntity)
+
+    @Query("DELETE FROM page_scales WHERE documentId = :documentId AND pageIndex = :pageIndex")
+    suspend fun clearScale(documentId: String, pageIndex: Int)
+
+    @Query("SELECT * FROM measurements WHERE documentId = :documentId ORDER BY createdAt")
+    fun observeMeasurements(documentId: String): Flow<List<MeasurementEntity>>
+
+    @Upsert
+    suspend fun upsertMeasurement(measurement: MeasurementEntity)
+
+    @Delete
+    suspend fun deleteMeasurement(measurement: MeasurementEntity)
+}

@@ -7,7 +7,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +48,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
@@ -71,7 +77,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import android.app.ActivityManager
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -79,8 +88,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
@@ -88,7 +99,12 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.acrodraw.pdf.data.db.MeasurementEntity
+import com.acrodraw.pdf.data.db.MeasurementType
 import com.acrodraw.pdf.data.db.PageEntity
+import com.acrodraw.pdf.data.db.ScaleMethod
+import com.acrodraw.pdf.data.measure.MeasureMath
+import com.acrodraw.pdf.data.measure.NPoint
 import com.acrodraw.pdf.data.db.PinEntity
 import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.ui.components.PinMarker
@@ -97,11 +113,14 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private const val MIN_ZOOM = 1f
-private const val MAX_ZOOM = 16f
+private const val MAX_ZOOM = 40f
+private const val LOUPE_MAG = 3f
+private val LOUPE = 132.dp
 private const val FOCUS_ZOOM = 2.5f
 private val MARKER = 36.dp
 
@@ -134,11 +153,27 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val context = LocalContext.current
+    val lowRam = remember {
+        val am = context.getSystemService(ActivityManager::class.java)
+        am == null || am.isLowRamDevice || am.memoryClass <= 256
+    }
 
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     var dragging by remember { mutableStateOf<Pair<String, Offset>?>(null) }
+
+    // Mediciones
+    val scales by viewModel.scales.collectAsStateWithLifecycle()
+    val measurements by viewModel.measurements.collectAsStateWithLifecycle()
+    var measureTool by remember { mutableStateOf<MeasureTool?>(null) }
+    var draft by remember { mutableStateOf(listOf<NPoint>()) }
+    var calibratePoints by remember { mutableStateOf<Pair<NPoint, NPoint>?>(null) }
+    var showRatioDialog by remember { mutableStateOf(false) }
+    var selectedMeasurement by remember { mutableStateOf<MeasurementEntity?>(null) }
+    var loupe by remember { mutableStateOf<NPoint?>(null) }
+    LaunchedEffect(page, measureTool) { draft = emptyList() }
 
     val pageInfo: PageEntity? = pages.getOrNull(page)
     val aspect = pageInfo?.let { it.widthPt / it.heightPt } ?: 1.414f
@@ -146,6 +181,39 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     val pageH = pageW / aspect
     val pagePins = pins.filter { it.pageIndex == page && (statusFilter == null || it.status == statusFilter) }
     val selected = pins.firstOrNull { it.id == selectedId }
+    val pageScale = scales[page]
+    // Punto de una medición guardada que se está moviendo: (id, puntos provisionales).
+    var movingMeasure by remember { mutableStateOf<Pair<String, List<NPoint>>?>(null) }
+    val pageMeasurements = measurements.filter { it.pageIndex == page }.map { m ->
+        val mv = movingMeasure
+        if (mv != null && mv.first == m.id && pageInfo != null && pageScale != null) {
+            m.copy(points = MeasureMath.encode(mv.second), value = ViewerViewModel.measureValue(m.type, mv.second, pageInfo, pageScale.metersPerPoint))
+        } else m
+    }
+
+    fun finishDraft() {
+        val tool = measureTool ?: return
+        val type = when (tool) {
+            MeasureTool.DISTANCE -> MeasurementType.DISTANCE
+            MeasureTool.POLYLINE -> MeasurementType.POLYLINE
+            MeasureTool.AREA -> MeasurementType.AREA
+            MeasureTool.CALIBRATE -> {
+                if (draft.size == 2) calibratePoints = draft[0] to draft[1]
+                return
+            }
+        }
+        viewModel.addMeasurement(page, type, draft)
+        draft = emptyList()
+    }
+
+    fun addMeasurePoint(p: NPoint) {
+        val tool = measureTool ?: return
+        if (tool == MeasureTool.CALIBRATE && draft.size >= 2) return
+        draft = draft + p
+        when {
+            tool == MeasureTool.DISTANCE && draft.size == 2 -> finishDraft()
+        }
+    }
     LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
 
     suspend fun animateView(targetZoom: Float, targetPan: Offset) {
@@ -181,7 +249,8 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     val baseImage by produceState<ImageBitmap?>(null, page, pageW.roundToInt(), document?.id) {
         value = null
         if (pageW > 1f && document != null) {
-            val width = (pageW * 1.5f).roundToInt().coerceAtMost(3000)
+            // En equipos con poca memoria la imagen base se queda en la resolución de pantalla.
+            val width = if (lowRam) pageW.roundToInt().coerceAtMost(2048) else (pageW * 1.5f).roundToInt().coerceAtMost(3000)
             value = viewModel.renderPage(page, width)?.asImageBitmap()
         }
     }
@@ -210,6 +279,8 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
             hiRes = HiResRegion(page, left, top, right - left, bottom - top, bitmap.asImageBitmap())
         }
     }
+
+    val loupePx = with(density) { LOUPE.toPx() }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -241,8 +312,15 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                     IconButton(onClick = { scope.launch { animateView(1f, Offset.Zero) } }) {
                         Icon(Icons.Outlined.CenterFocusStrong, "Ajustar a pantalla")
                     }
-                    IconButton(onClick = { scope.launch { snackbar.showSnackbar("Las mediciones llegan en la fase 3.") } }) {
-                        Icon(Icons.Outlined.SquareFoot, "Medir")
+                    IconButton(onClick = {
+                        measureTool = if (measureTool != null) null
+                        else if (pageScale != null) MeasureTool.DISTANCE else MeasureTool.CALIBRATE
+                        selectedId = null
+                    }) {
+                        Icon(
+                            Icons.Outlined.SquareFoot, "Medir",
+                            tint = if (measureTool != null) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                        )
                     }
                     if (pages.size > 1) {
                         PageStrip(pages.size, page, onSelect = { page = it; selectedId = null; resetView() })
@@ -269,15 +347,40 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                     .clip(MaterialTheme.shapes.extraSmall)
                     .background(MaterialTheme.colorScheme.surfaceContainer)
                     .onSizeChanged { viewSize = it }
-                    .pointerInput(aspect) {
-                        detectTransformGestures { centroid, panChange, zoomChange, _ ->
-                            val (_, o) = fitPage(IntSize(size.width, size.height), aspect)
-                            val old = zoom
-                            val new = (old * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
-                            // Mantiene fijo el punto del plano que está bajo los dedos.
-                            val c = centroid - o
-                            pan = (pan - c) * (new / old) + c + panChange
-                            zoom = new
+                    .pointerInput(aspect, measureTool != null) {
+                        // Al medir, un dedo coloca puntos: el desplazamiento y el zoom se hacen con dos dedos.
+                        val measuring = measureTool != null
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var pastSlop = false
+                            var accZoom = 1f
+                            var accPan = Offset.Zero
+                            do {
+                                val event = awaitPointerEvent()
+                                val fingers = event.changes.count { it.pressed }
+                                if (event.changes.none { it.isConsumed } && (!measuring || fingers >= 2)) {
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    if (!pastSlop) {
+                                        accZoom *= zoomChange
+                                        accPan += panChange
+                                        val zoomMotion = abs(1 - accZoom) * event.calculateCentroidSize(useCurrent = false)
+                                        pastSlop = zoomMotion > slop || accPan.getDistance() > slop
+                                    }
+                                    val centroid = event.calculateCentroid(useCurrent = false)
+                                    if (pastSlop && centroid.isSpecified) {
+                                        val (_, o) = fitPage(IntSize(size.width, size.height), aspect)
+                                        val old = zoom
+                                        val new = (old * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                                        // Mantiene fijo el punto del plano que está bajo los dedos.
+                                        val c = centroid - o
+                                        pan = (pan - c) * (new / old) + c + panChange
+                                        zoom = new
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
                         }
                     },
             ) {
@@ -293,9 +396,88 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                                 translationY = pan.y
                             }
                             .size(with(density) { pageW.toDp() }, with(density) { pageH.toDp() })
-                            .shadow(6.dp)
+                            // La sombra escalada con mucho zoom es costosa en GPUs modestas: solo sin zoom.
+                            .then(if (zoom < 1.05f) Modifier.shadow(6.dp) else Modifier)
                             .background(Color.White)
-                            .pointerInput(page, pageW, pagePins) {
+                            .then(if (measureTool != null) Modifier.pointerInput(page, pageW, measureTool, measurements) {
+                                // Mantener, ajustar con la lupa y soltar para fijar el punto.
+                                // Si se toca cerca de un punto ya marcado, se arrastra ese punto.
+                                fun norm(p: Offset) = NPoint((p.x / size.width).coerceIn(0f, 1f), (p.y / size.height).coerceIn(0f, 1f))
+                                fun near(a: NPoint, p: Offset, r: Float) = hypot(a.x * size.width - p.x, a.y * size.height - p.y) < r
+                                val saved = measurements.filter { it.pageIndex == page }
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val grab = 22.dp.toPx() / zoom
+                                    val draftIndex = draft.indexOfFirst { near(it, down.position, grab) }
+                                    val savedHit: Pair<MeasurementEntity, Int>? = if (draftIndex >= 0) null else saved.firstNotNullOfOrNull { m ->
+                                        MeasureMath.decode(m.points).indexOfFirst { near(it, down.position, grab) }.takeIf { it >= 0 }?.let { m to it }
+                                    }
+                                    // Al mover, el punto sigue al dedo sin saltar a la posición del toque.
+                                    val start = when {
+                                        draftIndex >= 0 -> draft[draftIndex]
+                                        savedHit != null -> MeasureMath.decode(savedHit.first.points)[savedHit.second]
+                                        else -> norm(down.position)
+                                    }
+                                    fun current(p: Offset) = NPoint(
+                                        (start.x + (p.x - down.position.x) / size.width).coerceIn(0f, 1f),
+                                        (start.y + (p.y - down.position.y) / size.height).coerceIn(0f, 1f),
+                                    )
+                                    fun setPoint(p: NPoint) {
+                                        if (draftIndex >= 0) draft = draft.toMutableList().also { it[draftIndex] = p }
+                                        savedHit?.let { (m, i) ->
+                                            movingMeasure = m.id to MeasureMath.decode(m.points).toMutableList().also { it[i] = p }
+                                        }
+                                    }
+                                    val moving = draftIndex >= 0 || savedHit != null
+                                    if (moving) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    var pos = down.position
+                                    // Al levantar el dedo la yema rueda y el punto se corre; se usa la
+                                    // posición de hace ~90 ms si el dedo ya estaba casi quieto.
+                                    val history = ArrayDeque<Pair<Long, Offset>>()
+                                    var released = false
+                                    loupe = start
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        if (event.changes.count { it.pressed } > 1) break
+                                        val c = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        // Si soltó sobre un pin o una etiqueta, ese elemento ya atendió el toque.
+                                        if (!c.pressed) { released = !c.isConsumed || moving; break }
+                                        pos = c.position
+                                        history.addLast(c.uptimeMillis to pos)
+                                        while (history.size > 12) history.removeFirst()
+                                        loupe = current(pos)
+                                        if (moving) setPoint(current(pos))
+                                    }
+                                    loupe = null
+                                    if (released) {
+                                        val now = history.lastOrNull()?.first ?: 0L
+                                        val settled = history.lastOrNull { now - it.first >= 90 }?.second
+                                        if (settled != null && (settled - pos).getDistance() < 24.dp.toPx()) pos = settled
+                                    }
+                                    val end = current(pos)
+                                    when {
+                                        savedHit != null -> {
+                                            val (m, i) = savedHit
+                                            val pts = MeasureMath.decode(m.points).toMutableList().also { it[i] = end }
+                                            val info = pageInfo
+                                            val mpp = pageScale?.metersPerPoint
+                                            if (released && info != null && mpp != null) {
+                                                viewModel.updateMeasurement(
+                                                    m.copy(points = MeasureMath.encode(pts), value = ViewerViewModel.measureValue(m.type, pts, info, mpp)),
+                                                )
+                                            }
+                                            movingMeasure = null
+                                        }
+                                        draftIndex >= 0 -> if (!released) setPoint(start)
+                                        released -> {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            addMeasurePoint(end)
+                                        }
+                                    }
+                                }
+                            } else Modifier)
+                            .pointerInput(page, pageW, pagePins, measureTool) {
+                                if (measureTool != null) return@pointerInput
                                 detectTapGestures(
                                     onLongPress = { p ->
                                         // Si se mantuvo pulsado sobre un pin, lo gestiona el arrastre del pin.
@@ -330,6 +512,16 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                                 contentScale = ContentScale.FillBounds,
                             )
                         }
+
+                        MeasureOverlay(
+                            measurements = pageMeasurements,
+                            draft = draft,
+                            draftTool = measureTool,
+                            pageW = pageW,
+                            pageH = pageH,
+                            zoom = zoom,
+                            onSelect = { selectedMeasurement = it },
+                        )
 
                         val markerPx = with(density) { MARKER.toPx() }
                         pagePins.forEach { pin ->
@@ -379,7 +571,53 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                     }
                 }
 
-                if (pageInfo != null && pins.none { it.pageIndex == page }) {
+                loupe?.let { p ->
+                    // La lupa va por encima del dedo (o debajo si no cabe) para no taparla.
+                    val finger = origin + pan + Offset(p.x * pageW, p.y * pageH) * zoom
+                    val gap = with(density) { 56.dp.toPx() }
+                    val above = finger.y - gap - loupePx
+                    val top = if (above >= 0f) above else finger.y + gap
+                    val left = (finger.x - loupePx / 2).coerceIn(0f, (viewSize.width - loupePx).coerceAtLeast(0f))
+                    Loupe(
+                        point = p,
+                        base = baseImage,
+                        detail = hiRes?.takeIf { it.page == page }?.image,
+                        detailRect = hiRes?.takeIf { it.page == page }?.let { Rect(it.left, it.top, it.left + it.width, it.top + it.height) },
+                        pageW = pageW,
+                        pageH = pageH,
+                        mag = zoom * LOUPE_MAG,
+                        draft = if (movingMeasure != null) emptyList() else draft,
+                        closeArea = measureTool == MeasureTool.AREA,
+                        modifier = Modifier
+                            .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
+                            .size(LOUPE),
+                    )
+                }
+
+                val tool = measureTool
+                if (tool != null && pageInfo != null) {
+                    val live = pageScale?.let { s ->
+                        when (tool) {
+                            MeasureTool.POLYLINE, MeasureTool.DISTANCE ->
+                                MeasureMath.formatLength(ViewerViewModel.measureValue(MeasurementType.POLYLINE, draft, pageInfo, s.metersPerPoint))
+                            MeasureTool.AREA ->
+                                MeasureMath.formatArea(ViewerViewModel.measureValue(MeasurementType.AREA, draft, pageInfo, s.metersPerPoint))
+                            MeasureTool.CALIBRATE -> null
+                        }
+                    }
+                    MeasureToolbar(
+                        tool = tool,
+                        points = draft.size,
+                        live = live,
+                        scaleLabel = pageScale?.let { it.ratioLabel.ifBlank { "1:" + MeasureMath.ratioOf(it.metersPerPoint).roundToInt() } },
+                        onTool = { measureTool = it },
+                        onRatio = { showRatioDialog = true },
+                        onUndo = { draft = draft.dropLast(1) },
+                        onFinish = { finishDraft() },
+                        onClose = { measureTool = null },
+                        modifier = Modifier.align(Alignment.TopCenter).padding(12.dp).fillMaxWidth(),
+                    )
+                } else if (pageInfo != null && pins.none { it.pageIndex == page }) {
                     Surface(
                         Modifier.align(Alignment.TopCenter).padding(12.dp),
                         shape = MaterialTheme.shapes.large,
@@ -406,6 +644,43 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                 )
             }
         }
+    }
+
+    calibratePoints?.let { (a, b) ->
+        CalibrateDistanceDialog(
+            onDismiss = { calibratePoints = null },
+            onConfirm = { meters ->
+                val info = pageInfo
+                val mpp = info?.let { MeasureMath.metersPerPointFromTwoPoints(a, b, it.widthPt, it.heightPt, meters) }
+                if (mpp != null) {
+                    viewModel.saveScale(page, ScaleMethod.TWO_POINTS, mpp, "1:" + MeasureMath.ratioOf(mpp).roundToInt())
+                    measureTool = MeasureTool.DISTANCE
+                } else {
+                    scope.launch { snackbar.showSnackbar("Los dos puntos están demasiado juntos. Vuelve a intentarlo.") }
+                }
+                calibratePoints = null
+            },
+        )
+    }
+
+    if (showRatioDialog) {
+        CalibrateRatioDialog(
+            onDismiss = { showRatioDialog = false },
+            onConfirm = { ratio ->
+                viewModel.saveScale(page, ScaleMethod.RATIO, MeasureMath.metersPerPointFromRatio(ratio), "1:" + ratio.roundToInt())
+                showRatioDialog = false
+                measureTool = MeasureTool.DISTANCE
+            },
+        )
+    }
+
+    selectedMeasurement?.let { m ->
+        MeasurementDialog(
+            m = m,
+            onSave = { label -> viewModel.updateMeasurement(m.copy(label = label)); selectedMeasurement = null },
+            onDelete = { viewModel.deleteMeasurement(m); selectedMeasurement = null },
+            onDismiss = { selectedMeasurement = null },
+        )
     }
 
     if (showList) {

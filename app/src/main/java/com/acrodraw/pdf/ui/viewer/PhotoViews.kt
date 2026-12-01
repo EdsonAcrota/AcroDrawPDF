@@ -1,6 +1,7 @@
 package com.acrodraw.pdf.ui.viewer
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -142,6 +143,7 @@ private fun PhotoPagerContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ZoomablePhoto(photo: PhotoEntity) {
     val img = rememberImage(photo.filePath, maxSide = 2560)

@@ -8,6 +8,15 @@ import com.acrodraw.pdf.data.db.DocumentDao
 import com.acrodraw.pdf.data.db.PageDao
 import com.acrodraw.pdf.data.db.PinDao
 import com.acrodraw.pdf.data.db.PinEntity
+import com.acrodraw.pdf.data.db.LengthUnit
+import com.acrodraw.pdf.data.db.MeasureDao
+import com.acrodraw.pdf.data.db.MeasurementEntity
+import com.acrodraw.pdf.data.db.MeasurementType
+import com.acrodraw.pdf.data.db.PageEntity
+import com.acrodraw.pdf.data.db.PageScaleEntity
+import com.acrodraw.pdf.data.db.ScaleMethod
+import com.acrodraw.pdf.data.measure.MeasureMath
+import com.acrodraw.pdf.data.measure.NPoint
 import com.acrodraw.pdf.data.db.CustomFieldDao
 import com.acrodraw.pdf.data.db.CustomFieldEntity
 import com.acrodraw.pdf.data.db.CustomFieldValueEntity
@@ -46,6 +55,7 @@ class ViewerViewModel @Inject constructor(
     private val photoDao: PhotoDao,
     private val fieldDao: CustomFieldDao,
     private val photos: PhotoRepository,
+    private val measureDao: MeasureDao,
 ) : ViewModel() {
     private val documentId: String = checkNotNull(savedState["documentId"])
 
@@ -102,6 +112,50 @@ class ViewerViewModel @Inject constructor(
             if (value.isBlank()) fieldDao.clearValue(pinId, fieldId)
             else fieldDao.upsertValue(CustomFieldValueEntity(pinId, fieldId, value))
         }
+    }
+
+    /** Escala calibrada por página (índice de página → escala). */
+    val scales: StateFlow<Map<Int, PageScaleEntity>> = measureDao.observeScales(documentId)
+        .map { list -> list.associateBy { it.pageIndex } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val measurements: StateFlow<List<MeasurementEntity>> = measureDao.observeMeasurements(documentId)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    fun saveScale(pageIndex: Int, method: ScaleMethod, metersPerPoint: Double, label: String) {
+        viewModelScope.launch {
+            measureDao.upsertScale(PageScaleEntity(documentId, pageIndex, method, metersPerPoint, LengthUnit.M, label))
+            // Las mediciones ya hechas en esa página se recalculan con la nueva escala.
+            val page = pages.value.getOrNull(pageIndex) ?: return@launch
+            measurements.value.filter { it.pageIndex == pageIndex }.forEach { m ->
+                measureDao.upsertMeasurement(m.copy(value = measureValue(m.type, MeasureMath.decode(m.points), page, metersPerPoint)))
+            }
+        }
+    }
+
+    fun addMeasurement(pageIndex: Int, type: MeasurementType, points: List<NPoint>) {
+        val page = pages.value.getOrNull(pageIndex) ?: return
+        val mpp = scales.value[pageIndex]?.metersPerPoint ?: return
+        viewModelScope.launch {
+            measureDao.upsertMeasurement(
+                MeasurementEntity(
+                    documentId = documentId,
+                    pageIndex = pageIndex,
+                    type = type,
+                    points = MeasureMath.encode(points),
+                    value = measureValue(type, points, page, mpp),
+                    unit = LengthUnit.M,
+                ),
+            )
+        }
+    }
+
+    fun updateMeasurement(m: MeasurementEntity) {
+        viewModelScope.launch { measureDao.upsertMeasurement(m) }
+    }
+
+    fun deleteMeasurement(m: MeasurementEntity) {
+        viewModelScope.launch { measureDao.deleteMeasurement(m) }
     }
 
     private val openMutex = Mutex()
@@ -185,6 +239,14 @@ class ViewerViewModel @Inject constructor(
 
     private suspend fun touchProject() {
         document.value?.projectId?.let { projectDao.touch(it) }
+    }
+
+    companion object {
+        /** Valor real: metros para distancia y polilínea, metros cuadrados para área. */
+        fun measureValue(type: MeasurementType, points: List<NPoint>, page: PageEntity, metersPerPoint: Double): Double = when (type) {
+            MeasurementType.AREA -> MeasureMath.areaPt2(points, page.widthPt, page.heightPt) * metersPerPoint * metersPerPoint
+            else -> MeasureMath.lengthPt(points, page.widthPt, page.heightPt) * metersPerPoint
+        }
     }
 
     override fun onCleared() {

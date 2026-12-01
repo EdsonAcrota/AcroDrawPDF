@@ -43,6 +43,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
@@ -88,7 +89,12 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.acrodraw.pdf.data.db.MeasurementEntity
+import com.acrodraw.pdf.data.db.MeasurementType
 import com.acrodraw.pdf.data.db.PageEntity
+import com.acrodraw.pdf.data.db.ScaleMethod
+import com.acrodraw.pdf.data.measure.MeasureMath
+import com.acrodraw.pdf.data.measure.NPoint
 import com.acrodraw.pdf.data.db.PinEntity
 import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.ui.components.PinMarker
@@ -140,12 +146,45 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     var dragging by remember { mutableStateOf<Pair<String, Offset>?>(null) }
 
+    // Mediciones
+    val scales by viewModel.scales.collectAsStateWithLifecycle()
+    val measurements by viewModel.measurements.collectAsStateWithLifecycle()
+    var measureTool by remember { mutableStateOf<MeasureTool?>(null) }
+    var draft by remember { mutableStateOf(listOf<NPoint>()) }
+    var calibratePoints by remember { mutableStateOf<Pair<NPoint, NPoint>?>(null) }
+    var showRatioDialog by remember { mutableStateOf(false) }
+    var selectedMeasurement by remember { mutableStateOf<MeasurementEntity?>(null) }
+    LaunchedEffect(page, measureTool) { draft = emptyList() }
+
     val pageInfo: PageEntity? = pages.getOrNull(page)
     val aspect = pageInfo?.let { it.widthPt / it.heightPt } ?: 1.414f
     val (pageW, origin) = fitPage(viewSize, aspect)
     val pageH = pageW / aspect
     val pagePins = pins.filter { it.pageIndex == page && (statusFilter == null || it.status == statusFilter) }
     val selected = pins.firstOrNull { it.id == selectedId }
+    val pageScale = scales[page]
+    val pageMeasurements = measurements.filter { it.pageIndex == page }
+
+    fun finishDraft() {
+        val tool = measureTool ?: return
+        val type = when (tool) {
+            MeasureTool.DISTANCE -> MeasurementType.DISTANCE
+            MeasureTool.POLYLINE -> MeasurementType.POLYLINE
+            MeasureTool.AREA -> MeasurementType.AREA
+            MeasureTool.CALIBRATE -> return
+        }
+        viewModel.addMeasurement(page, type, draft)
+        draft = emptyList()
+    }
+
+    fun addMeasurePoint(p: NPoint) {
+        val tool = measureTool ?: return
+        draft = draft + p
+        when {
+            tool == MeasureTool.CALIBRATE && draft.size == 2 -> { calibratePoints = draft[0] to draft[1]; draft = emptyList() }
+            tool == MeasureTool.DISTANCE && draft.size == 2 -> finishDraft()
+        }
+    }
     LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
 
     suspend fun animateView(targetZoom: Float, targetPan: Offset) {
@@ -241,8 +280,15 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                     IconButton(onClick = { scope.launch { animateView(1f, Offset.Zero) } }) {
                         Icon(Icons.Outlined.CenterFocusStrong, "Ajustar a pantalla")
                     }
-                    IconButton(onClick = { scope.launch { snackbar.showSnackbar("Las mediciones llegan en la fase 3.") } }) {
-                        Icon(Icons.Outlined.SquareFoot, "Medir")
+                    IconButton(onClick = {
+                        measureTool = if (measureTool != null) null
+                        else if (pageScale != null) MeasureTool.DISTANCE else MeasureTool.CALIBRATE
+                        selectedId = null
+                    }) {
+                        Icon(
+                            Icons.Outlined.SquareFoot, "Medir",
+                            tint = if (measureTool != null) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                        )
                     }
                     if (pages.size > 1) {
                         PageStrip(pages.size, page, onSelect = { page = it; selectedId = null; resetView() })
@@ -295,9 +341,10 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                             .size(with(density) { pageW.toDp() }, with(density) { pageH.toDp() })
                             .shadow(6.dp)
                             .background(Color.White)
-                            .pointerInput(page, pageW, pagePins) {
+                            .pointerInput(page, pageW, pagePins, measureTool) {
                                 detectTapGestures(
                                     onLongPress = { p ->
+                                        if (measureTool != null) return@detectTapGestures
                                         // Si se mantuvo pulsado sobre un pin, lo gestiona el arrastre del pin.
                                         val grab = with(density) { MARKER.toPx() } / 2 / zoom
                                         val onPin = pagePins.any { hypot(it.x * pageW - p.x, it.y * pageH - p.y) < grab }
@@ -311,7 +358,10 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                                             animateView(target, newPan)
                                         }
                                     },
-                                    onTap = { selectedId = null },
+                                    onTap = { p ->
+                                        if (measureTool != null) addMeasurePoint(NPoint(p.x / size.width, p.y / size.height))
+                                        else selectedId = null
+                                    },
                                 )
                             },
                     ) {
@@ -330,6 +380,16 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                                 contentScale = ContentScale.FillBounds,
                             )
                         }
+
+                        MeasureOverlay(
+                            measurements = pageMeasurements,
+                            draft = draft,
+                            draftTool = measureTool,
+                            pageW = pageW,
+                            pageH = pageH,
+                            zoom = zoom,
+                            onSelect = { selectedMeasurement = it },
+                        )
 
                         val markerPx = with(density) { MARKER.toPx() }
                         pagePins.forEach { pin ->
@@ -379,7 +439,30 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                     }
                 }
 
-                if (pageInfo != null && pins.none { it.pageIndex == page }) {
+                val tool = measureTool
+                if (tool != null && pageInfo != null) {
+                    val live = pageScale?.let { s ->
+                        when (tool) {
+                            MeasureTool.POLYLINE, MeasureTool.DISTANCE ->
+                                MeasureMath.formatLength(ViewerViewModel.measureValue(MeasurementType.POLYLINE, draft, pageInfo, s.metersPerPoint))
+                            MeasureTool.AREA ->
+                                MeasureMath.formatArea(ViewerViewModel.measureValue(MeasurementType.AREA, draft, pageInfo, s.metersPerPoint))
+                            MeasureTool.CALIBRATE -> null
+                        }
+                    }
+                    MeasureToolbar(
+                        tool = tool,
+                        points = draft.size,
+                        live = live,
+                        scaleLabel = pageScale?.let { it.ratioLabel.ifBlank { "1:" + MeasureMath.ratioOf(it.metersPerPoint).roundToInt() } },
+                        onTool = { measureTool = it },
+                        onRatio = { showRatioDialog = true },
+                        onUndo = { draft = draft.dropLast(1) },
+                        onFinish = { finishDraft() },
+                        onClose = { measureTool = null },
+                        modifier = Modifier.align(Alignment.TopCenter).padding(12.dp).fillMaxWidth(),
+                    )
+                } else if (pageInfo != null && pins.none { it.pageIndex == page }) {
                     Surface(
                         Modifier.align(Alignment.TopCenter).padding(12.dp),
                         shape = MaterialTheme.shapes.large,
@@ -406,6 +489,43 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                 )
             }
         }
+    }
+
+    calibratePoints?.let { (a, b) ->
+        CalibrateDistanceDialog(
+            onDismiss = { calibratePoints = null },
+            onConfirm = { meters ->
+                val info = pageInfo
+                val mpp = info?.let { MeasureMath.metersPerPointFromTwoPoints(a, b, it.widthPt, it.heightPt, meters) }
+                if (mpp != null) {
+                    viewModel.saveScale(page, ScaleMethod.TWO_POINTS, mpp, "1:" + MeasureMath.ratioOf(mpp).roundToInt())
+                    measureTool = MeasureTool.DISTANCE
+                } else {
+                    scope.launch { snackbar.showSnackbar("Los dos puntos están demasiado juntos. Vuelve a intentarlo.") }
+                }
+                calibratePoints = null
+            },
+        )
+    }
+
+    if (showRatioDialog) {
+        CalibrateRatioDialog(
+            onDismiss = { showRatioDialog = false },
+            onConfirm = { ratio ->
+                viewModel.saveScale(page, ScaleMethod.RATIO, MeasureMath.metersPerPointFromRatio(ratio), "1:" + ratio.roundToInt())
+                showRatioDialog = false
+                measureTool = MeasureTool.DISTANCE
+            },
+        )
+    }
+
+    selectedMeasurement?.let { m ->
+        MeasurementDialog(
+            m = m,
+            onSave = { label -> viewModel.updateMeasurement(m.copy(label = label)); selectedMeasurement = null },
+            onDelete = { viewModel.deleteMeasurement(m); selectedMeasurement = null },
+            onDismiss = { selectedMeasurement = null },
+        )
     }
 
     if (showList) {

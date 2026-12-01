@@ -18,16 +18,14 @@ fun AcroDrawNavHost(windowSizeClass: WindowSizeClass) {
         composable("home") {
             HomeScreen(onOpenProject = { nav.navigate("project/$it") })
         }
-        composable("project/{projectId}") { entry ->
+        composable("project/{projectId}") {
             ProjectScreen(
-                projectId = entry.arguments?.getString("projectId").orEmpty(),
                 onBack = { nav.popBackStack() },
                 onOpenDocument = { nav.navigate("viewer/$it") },
             )
         }
-        composable("viewer/{documentId}") { entry ->
+        composable("viewer/{documentId}") {
             ViewerScreen(
-                documentId = entry.arguments?.getString("documentId").orEmpty(),
                 twoPane = expanded,
                 onBack = { nav.popBackStack() },
             )

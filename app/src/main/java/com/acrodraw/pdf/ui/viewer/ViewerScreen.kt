@@ -1,18 +1,20 @@
 package com.acrodraw.pdf.ui.viewer
 
 import androidx.compose.animation.core.animate
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,9 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.List
@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.SquareFoot
 import androidx.compose.material3.BottomAppBar
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -54,80 +55,160 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.acrodraw.pdf.data.db.PageEntity
+import com.acrodraw.pdf.data.db.PinEntity
 import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.ui.components.PinMarker
-import com.acrodraw.pdf.ui.components.SamplePlanCanvas
-import com.acrodraw.pdf.ui.sample.SampleData
-import com.acrodraw.pdf.ui.sample.SamplePin
 import com.acrodraw.pdf.ui.theme.label
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-private const val PAGE_ASPECT = 1.414f // A-series horizontal
 private const val MIN_ZOOM = 1f
-private const val MAX_ZOOM = 12f
+private const val MAX_ZOOM = 16f
+private const val FOCUS_ZOOM = 2.5f
+private val MARKER = 36.dp
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Región de la página renderizada en alta resolución, en píxeles de la página ajustada. */
+private class HiResRegion(val page: Int, val left: Float, val top: Float, val width: Float, val height: Float, val image: ImageBitmap)
+
+/** Página ajustada a la vista con un margen del 3 % por lado. */
+private fun fitPage(view: IntSize, aspect: Float): Pair<Float, Offset> {
+    val w = minOf(view.width * 0.94f, view.height * 0.94f * aspect).coerceAtLeast(1f)
+    val h = w / aspect
+    return w to Offset((view.width - w) / 2, (view.height - h) / 2)
+}
+
+@OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
-fun ViewerScreen(documentId: String, twoPane: Boolean, onBack: () -> Unit) {
-    val document = remember(documentId) { SampleData.document(documentId) }
-    val pins = remember(documentId) { mutableStateListOf<SamplePin>().apply { addAll(document.pins) } }
-    var page by remember { mutableStateOf(0) }
-    var selectedId by remember { mutableStateOf<String?>(null) }
+fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewModel = hiltViewModel()) {
+    val document by viewModel.document.collectAsStateWithLifecycle()
+    val pages by viewModel.pages.collectAsStateWithLifecycle()
+    val pins by viewModel.pins.collectAsStateWithLifecycle()
+    val photoCounts by viewModel.photoCounts.collectAsStateWithLifecycle()
+    val fields by viewModel.fields.collectAsStateWithLifecycle()
+    val addingPhoto by viewModel.addingPhoto.collectAsStateWithLifecycle()
+    var photoViewerIndex by remember { mutableStateOf<Int?>(null) }
+
+    var page by rememberSaveable { mutableIntStateOf(0) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var showList by remember { mutableStateOf(false) }
     var statusFilter by remember { mutableStateOf<PinStatus?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
 
-    // Estado de zoom y desplazamiento de la página.
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
+    var viewSize by remember { mutableStateOf(IntSize.Zero) }
+    var dragging by remember { mutableStateOf<Pair<String, Offset>?>(null) }
 
-    /** Anima zoom y desplazamiento a la vez. */
+    val pageInfo: PageEntity? = pages.getOrNull(page)
+    val aspect = pageInfo?.let { it.widthPt / it.heightPt } ?: 1.414f
+    val (pageW, origin) = fitPage(viewSize, aspect)
+    val pageH = pageW / aspect
+    val pagePins = pins.filter { it.pageIndex == page && (statusFilter == null || it.status == statusFilter) }
+    val selected = pins.firstOrNull { it.id == selectedId }
+    LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
+
     suspend fun animateView(targetZoom: Float, targetPan: Offset) {
-        val startZoom = zoom
-        val startPan = pan
+        val z0 = zoom
+        val p0 = pan
         animate(0f, 1f) { t, _ ->
-            zoom = startZoom + (targetZoom - startZoom) * t
-            pan = startPan + (targetPan - startPan) * t
+            zoom = z0 + (targetZoom - z0) * t
+            pan = p0 + (targetPan - p0) * t
         }
     }
 
-    val pagePins = pins.filter { it.page == page && (statusFilter == null || it.status == statusFilter) }
-    val selected = pins.firstOrNull { it.id == selectedId }
+    fun resetView() { zoom = 1f; pan = Offset.Zero }
+
+    /** Centra la vista en un pin con zoom de detalle. */
+    fun focusPin(pin: PinEntity) {
+        if (pin.pageIndex != page) { page = pin.pageIndex; resetView() }
+        selectedId = pin.id
+        scope.launch {
+            val (w, o) = fitPage(viewSize, pages.getOrNull(pin.pageIndex)?.let { it.widthPt / it.heightPt } ?: aspect)
+            val point = Offset(pin.x * w, pin.y * w / (pages.getOrNull(pin.pageIndex)?.let { it.widthPt / it.heightPt } ?: aspect))
+            val center = Offset(viewSize.width / 2f, viewSize.height / 3f)
+            val z = maxOf(zoom, FOCUS_ZOOM)
+            animateView(z, center - o - point * z)
+        }
+    }
 
     fun addPinAt(x: Float, y: Float) {
-        val pin = SamplePin(
-            id = "new-${pins.size + 1}",
-            number = (pins.maxOfOrNull { it.number } ?: 0) + 1,
-            page = page, x = x, y = y,
-            title = "", note = "", status = PinStatus.OPEN,
-        )
-        pins.add(pin)
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        selectedId = pin.id
+        viewModel.addPin(page, x, y) { selectedId = it }
+    }
+
+    // Página completa a resolución media; se vuelve a pedir si cambia de página o de tamaño.
+    val baseImage by produceState<ImageBitmap?>(null, page, pageW.roundToInt(), document?.id) {
+        value = null
+        if (pageW > 1f && document != null) {
+            val width = (pageW * 1.5f).roundToInt().coerceAtMost(3000)
+            value = viewModel.renderPage(page, width)?.asImageBitmap()
+        }
+    }
+
+    // Con zoom, renderiza solo la zona visible a resolución de pantalla, cuando el gesto se detiene.
+    var hiRes by remember { mutableStateOf<HiResRegion?>(null) }
+    LaunchedEffect(page, pageW, pageInfo, viewSize) {
+        hiRes = null
+        val info = pageInfo ?: return@LaunchedEffect
+        snapshotFlow { zoom to pan }.debounce(220).collectLatest { (z, p) ->
+            if (z < 1.4f) { hiRes = null; return@collectLatest }
+            val left = ((-origin.x - p.x) / z).coerceIn(0f, pageW)
+            val top = ((-origin.y - p.y) / z).coerceIn(0f, pageH)
+            val right = ((viewSize.width - origin.x - p.x) / z).coerceIn(0f, pageW)
+            val bottom = ((viewSize.height - origin.y - p.y) / z).coerceIn(0f, pageH)
+            if (right - left < 1f || bottom - top < 1f) return@collectLatest
+            val ptPerPx = info.widthPt / pageW
+            val bitmap = viewModel.renderRegion(
+                index = page,
+                outW = ((right - left) * z).roundToInt(),
+                outH = ((bottom - top) * z).roundToInt(),
+                scale = z / ptPerPx,
+                leftPt = left * ptPerPx,
+                topPt = top * ptPerPx,
+            ) ?: return@collectLatest
+            hiRes = HiResRegion(page, left, top, right - left, bottom - top, bitmap.asImageBitmap())
+        }
     }
 
     Scaffold(
@@ -136,12 +217,14 @@ fun ViewerScreen(documentId: String, twoPane: Boolean, onBack: () -> Unit) {
             TopAppBar(
                 title = {
                     Column {
-                        Text(document.name, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                        Text(
-                            "Página ${page + 1} de ${document.pageCount} · ${document.revision}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Text(document?.name.orEmpty(), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        if (pages.isNotEmpty()) {
+                            Text(
+                                "Página ${page + 1} de ${pages.size} · ${pins.size} observaciones",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Atrás") } },
@@ -158,13 +241,20 @@ fun ViewerScreen(documentId: String, twoPane: Boolean, onBack: () -> Unit) {
                     IconButton(onClick = { scope.launch { animateView(1f, Offset.Zero) } }) {
                         Icon(Icons.Outlined.CenterFocusStrong, "Ajustar a pantalla")
                     }
-                    IconButton(onClick = { scope.launch { snackbar.showSnackbar("Mediciones: llegan en la fase 3") } }) {
+                    IconButton(onClick = { scope.launch { snackbar.showSnackbar("Las mediciones llegan en la fase 3.") } }) {
                         Icon(Icons.Outlined.SquareFoot, "Medir")
                     }
-                    PageStrip(document.pageCount, page, onSelect = { page = it; selectedId = null })
+                    if (pages.size > 1) {
+                        PageStrip(pages.size, page, onSelect = { page = it; selectedId = null; resetView() })
+                    }
                 },
                 floatingActionButton = {
-                    FloatingActionButton(onClick = { addPinAt(0.5f, 0.5f) }) {
+                    FloatingActionButton(onClick = {
+                        // Añade el pin en el centro de lo que se está viendo.
+                        val cx = ((viewSize.width / 2f - origin.x - pan.x) / zoom / pageW).coerceIn(0f, 1f)
+                        val cy = ((viewSize.height / 2f - origin.y - pan.y) / zoom / pageH).coerceIn(0f, 1f)
+                        addPinAt(cx, cy)
+                    }) {
                         Icon(Icons.Outlined.AddLocationAlt, "Añadir observación en el centro")
                     }
                 },
@@ -172,86 +262,124 @@ fun ViewerScreen(documentId: String, twoPane: Boolean, onBack: () -> Unit) {
         },
     ) { padding ->
         Row(Modifier.fillMaxSize().padding(padding)) {
-            // Lienzo del plano
-            BoxWithConstraints(
+            Box(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(MaterialTheme.shapes.extraSmall)
                     .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .pointerInput(Unit) {
+                    .onSizeChanged { viewSize = it }
+                    .pointerInput(aspect) {
                         detectTransformGestures { centroid, panChange, zoomChange, _ ->
-                            val origin = pageOrigin(size.width.toFloat(), size.height.toFloat())
+                            val (_, o) = fitPage(IntSize(size.width, size.height), aspect)
                             val old = zoom
                             val new = (old * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
                             // Mantiene fijo el punto del plano que está bajo los dedos.
-                            val c = centroid - origin
+                            val c = centroid - o
                             pan = (pan - c) * (new / old) + c + panChange
                             zoom = new
                         }
                     },
             ) {
-                val density = LocalDensity.current
-                val viewW = constraints.maxWidth.toFloat()
-                val viewH = constraints.maxHeight.toFloat()
-                val pageW = pageWidth(viewW, viewH)
-                val pageH = pageW / PAGE_ASPECT
-                val origin = pageOrigin(viewW, viewH)
-
-
-                Box(
-                    Modifier
-                        .offset { IntOffset(origin.x.roundToInt(), origin.y.roundToInt()) }
-                        .graphicsLayer {
-                            transformOrigin = TransformOrigin(0f, 0f)
-                            scaleX = zoom
-                            scaleY = zoom
-                            translationX = pan.x
-                            translationY = pan.y
+                if (viewSize != IntSize.Zero && pageInfo != null) {
+                    Box(
+                        Modifier
+                            .offset { IntOffset(origin.x.roundToInt(), origin.y.roundToInt()) }
+                            .graphicsLayer {
+                                transformOrigin = TransformOrigin(0f, 0f)
+                                scaleX = zoom
+                                scaleY = zoom
+                                translationX = pan.x
+                                translationY = pan.y
+                            }
+                            .size(with(density) { pageW.toDp() }, with(density) { pageH.toDp() })
+                            .shadow(6.dp)
+                            .background(Color.White)
+                            .pointerInput(page, pageW, pagePins) {
+                                detectTapGestures(
+                                    onLongPress = { p ->
+                                        // Si se mantuvo pulsado sobre un pin, lo gestiona el arrastre del pin.
+                                        val grab = with(density) { MARKER.toPx() } / 2 / zoom
+                                        val onPin = pagePins.any { hypot(it.x * pageW - p.x, it.y * pageH - p.y) < grab }
+                                        if (!onPin) addPinAt(p.x / size.width, p.y / size.height)
+                                    },
+                                    onDoubleTap = { p ->
+                                        scope.launch {
+                                            val target = if (zoom < 2f) 3f else 1f
+                                            val c = p * zoom + pan
+                                            val newPan = if (target == 1f) Offset.Zero else (pan - c) * (target / zoom) + c
+                                            animateView(target, newPan)
+                                        }
+                                    },
+                                    onTap = { selectedId = null },
+                                )
+                            },
+                    ) {
+                        val img = baseImage
+                        if (img != null) {
+                            Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                        } else {
+                            CircularProgressIndicator(Modifier.align(Alignment.Center))
                         }
-                        .size(with(density) { pageW.toDp() }, with(density) { pageH.toDp() })
-                        .shadow(6.dp)
-                        .pointerInput(page, origin) {
-                            detectTapGestures(
-                                onLongPress = { p -> addPinAt(p.x / size.width, p.y / size.height) },
-                                onDoubleTap = { p ->
-                                    scope.launch {
-                                        val target = if (zoom < 2f) 3f else 1f
-                                        val c = p * zoom + pan
-                                        val newPan = if (target == 1f) Offset.Zero else (pan - c) * (target / zoom) + c
-                                        animateView(target, newPan)
-                                    }
-                                },
-                                onTap = { selectedId = null },
+                        hiRes?.takeIf { it.page == page }?.let { r ->
+                            Image(
+                                r.image, null,
+                                Modifier
+                                    .offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
+                                    .size(with(density) { r.width.toDp() }, with(density) { r.height.toDp() }),
+                                contentScale = ContentScale.FillBounds,
                             )
-                        },
-                ) {
-                    SamplePlanCanvas(Modifier.fillMaxSize(), variant = page % 2)
-                    pagePins.forEach { pin ->
-                        val markerPx = with(density) { 36.dp.toPx() }
-                        PinMarker(
-                            number = pin.number,
-                            status = pin.status,
-                            selected = pin.id == selectedId,
-                            modifier = Modifier
-                                .offset {
-                                    IntOffset(
-                                        (pin.x * pageW - markerPx / 2).roundToInt(),
-                                        (pin.y * pageH - markerPx / 2).roundToInt(),
-                                    )
-                                }
-                                .graphicsLayer {
-                                    // Compensa el zoom para que el pin conserve su tamaño en pantalla.
-                                    scaleX = 1f / zoom
-                                    scaleY = 1f / zoom
-                                }
-                                .clickable { selectedId = pin.id },
-                            size = 36.dp,
-                        )
+                        }
+
+                        val markerPx = with(density) { MARKER.toPx() }
+                        pagePins.forEach { pin ->
+                            val pos = dragging?.takeIf { it.first == pin.id }?.second ?: Offset(pin.x, pin.y)
+                            key(pin.id) {
+                                PinMarker(
+                                    number = pin.number,
+                                    status = pin.status,
+                                    selected = pin.id == selectedId || dragging?.first == pin.id,
+                                    size = MARKER,
+                                    modifier = Modifier
+                                        .offset {
+                                            IntOffset(
+                                                (pos.x * pageW - markerPx / 2).roundToInt(),
+                                                (pos.y * pageH - markerPx / 2).roundToInt(),
+                                            )
+                                        }
+                                        .graphicsLayer {
+                                            // Compensa el zoom para que el pin conserve su tamaño en pantalla.
+                                            scaleX = 1f / zoom
+                                            scaleY = 1f / zoom
+                                        }
+                                        .pointerInput(pin.id, pageW) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    dragging = pin.id to Offset(pin.x, pin.y)
+                                                },
+                                                onDrag = { change, delta ->
+                                                    change.consume()
+                                                    val d = dragging ?: return@detectDragGesturesAfterLongPress
+                                                    // El pin no escala con el zoom: un píxel de dedo = 1/zoom píxeles de página.
+                                                    val next = d.second + Offset(delta.x / (zoom * pageW), delta.y / (zoom * pageH))
+                                                    dragging = d.first to Offset(next.x.coerceIn(0f, 1f), next.y.coerceIn(0f, 1f))
+                                                },
+                                                onDragEnd = {
+                                                    dragging?.let { (id, p) -> viewModel.movePin(id, p.x, p.y) }
+                                                    dragging = null
+                                                },
+                                                onDragCancel = { dragging = null },
+                                            )
+                                        }
+                                        .clickable { selectedId = pin.id },
+                                )
+                            }
+                        }
                     }
                 }
 
-                if (pagePins.isEmpty()) {
+                if (pageInfo != null && pins.none { it.pageIndex == page }) {
                     Surface(
                         Modifier.align(Alignment.TopCenter).padding(12.dp),
                         shape = MaterialTheme.shapes.large,
@@ -270,9 +398,10 @@ fun ViewerScreen(documentId: String, twoPane: Boolean, onBack: () -> Unit) {
                 VerticalDivider()
                 PinList(
                     pins = pins,
+                    photoCounts = photoCounts,
                     filter = statusFilter,
                     onFilter = { statusFilter = it },
-                    onSelect = { page = it.page; selectedId = it.id },
+                    onSelect = { focusPin(it) },
                     modifier = Modifier.width(340.dp).fillMaxHeight(),
                 )
             }
@@ -283,64 +412,78 @@ fun ViewerScreen(documentId: String, twoPane: Boolean, onBack: () -> Unit) {
         ModalBottomSheet(onDismissRequest = { showList = false }) {
             PinList(
                 pins = pins,
+                photoCounts = photoCounts,
                 filter = statusFilter,
                 onFilter = { statusFilter = it },
-                onSelect = { page = it.page; selectedId = it.id; showList = false },
+                onSelect = { showList = false; focusPin(it) },
                 modifier = Modifier.fillMaxWidth().height(520.dp),
             )
         }
     }
 
-    if (selected != null) {
+    if (selected != null && dragging == null) {
         ModalBottomSheet(
             onDismissRequest = { selectedId = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
             scrimColor = Color.Transparent,
         ) {
+            val photos by remember(selected.id) { viewModel.photosOf(selected.id) }.collectAsStateWithLifecycle(emptyList())
+            val values by remember(selected.id) { viewModel.valuesOf(selected.id) }.collectAsStateWithLifecycle(emptyMap())
             PinSheet(
                 pin = selected,
-                onChange = { updated -> pins[pins.indexOfFirst { it.id == updated.id }] = updated },
+                photos = photos,
+                fields = fields,
+                values = values,
+                addingPhoto = addingPhoto,
+                newCameraTarget = viewModel::newCameraTarget,
+                onAddPhotos = { uris, cleanup -> viewModel.addPhotos(selected.id, uris, cleanup) },
+                onOpenPhoto = { photoViewerIndex = it },
+                onFieldChange = { fieldId, value -> viewModel.setFieldValue(selected.id, fieldId, value) },
+                onChange = viewModel::updatePin,
                 onDelete = {
-                    val index = pins.indexOfFirst { it.id == selected.id }
-                    val removed = pins.removeAt(index)
+                    val removed = selected
+                    viewModel.deletePin(removed)
                     selectedId = null
                     scope.launch {
                         val r = snackbar.showSnackbar("Observación ${removed.number} eliminada", actionLabel = "Deshacer")
-                        if (r == SnackbarResult.ActionPerformed) pins.add(index, removed)
+                        if (r == SnackbarResult.ActionPerformed) viewModel.restorePin(removed) else viewModel.purgeDeleted()
                     }
                 },
             )
+            photoViewerIndex?.let { start ->
+                PhotoViewer(
+                    photos = photos,
+                    startIndex = start,
+                    onCaption = viewModel::updateCaption,
+                    onDelete = viewModel::deletePhoto,
+                    onDismiss = { photoViewerIndex = null },
+                )
+            }
         }
     }
 }
 
-/** Ancho de la página ajustada a la vista, con margen. */
-private fun pageWidth(viewW: Float, viewH: Float) = minOf(viewW * 0.94f, viewH * 0.94f * PAGE_ASPECT)
-
-private fun pageOrigin(viewW: Float, viewH: Float): Offset {
-    val w = pageWidth(viewW, viewH)
-    return Offset((viewW - w) / 2, (viewH - w / PAGE_ASPECT) / 2)
-}
-
 @Composable
 private fun PageStrip(pageCount: Int, current: Int, onSelect: (Int) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()).padding(start = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         repeat(pageCount) { i ->
-            val border = if (i == current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+            val active = i == current
             Box(
                 Modifier
-                    .height(44.dp)
-                    .aspectRatio(PAGE_ASPECT)
+                    .size(40.dp)
                     .clip(MaterialTheme.shapes.small)
-                    .border(if (i == current) 2.dp else 1.dp, border, MaterialTheme.shapes.small)
+                    .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
                     .clickable { onSelect(i) },
+                contentAlignment = Alignment.Center,
             ) {
-                SamplePlanCanvas(Modifier.fillMaxSize(), variant = i % 2)
                 Text(
                     "${i + 1}",
-                    Modifier.align(Alignment.BottomEnd).background(border).padding(horizontal = 4.dp),
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    style = MaterialTheme.typography.labelSmall,
+                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.labelLarge,
                 )
             }
         }
@@ -349,18 +492,16 @@ private fun PageStrip(pageCount: Int, current: Int, onSelect: (Int) -> Unit) {
 
 @Composable
 private fun PinList(
-    pins: List<SamplePin>,
+    pins: List<PinEntity>,
+    photoCounts: Map<String, Int>,
     filter: PinStatus?,
     onFilter: (PinStatus?) -> Unit,
-    onSelect: (SamplePin) -> Unit,
+    onSelect: (PinEntity) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier) {
         Text("Observaciones (${pins.size})", Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium)
-        LazyRow(
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             item { FilterChip(selected = filter == null, onClick = { onFilter(null) }, label = { Text("Todas") }) }
             items(PinStatus.entries) { s ->
                 FilterChip(selected = filter == s, onClick = { onFilter(if (filter == s) null else s) }, label = { Text(s.label()) })
@@ -368,20 +509,32 @@ private fun PinList(
         }
         Spacer(Modifier.height(8.dp))
         HorizontalDivider()
+        val shown = pins.filter { filter == null || it.status == filter }
+        if (shown.isEmpty()) {
+            Text(
+                if (pins.isEmpty()) "Todavía no hay observaciones en este plano." else "Ninguna observación con ese estado.",
+                Modifier.padding(16.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         LazyColumn {
-            itemsIndexed(pins.filter { filter == null || it.status == filter }, key = { _, p -> p.id }) { _, pin ->
+            items(shown, key = { it.id }) { pin ->
                 ListItem(
                     modifier = Modifier.clickable { onSelect(pin) },
                     leadingContent = { PinMarker(pin.number, pin.status, selected = false) },
                     headlineContent = { Text(pin.title.ifBlank { "Sin título" }, maxLines = 1) },
                     supportingContent = {
-                        Text(
-                            "Pág. ${pin.page + 1} · ${pin.status.label()}" + if (pin.photoCount > 0) " · ${pin.photoCount} fotos" else "",
-                            maxLines = 1,
-                        )
+                        Text("Pág. ${pin.pageIndex + 1} · ${pin.status.label()}" + if (pin.note.isNotBlank()) " · ${pin.note}" else "", maxLines = 1)
                     },
                     trailingContent = {
-                        if (pin.photoCount > 0) Icon(Icons.Outlined.PhotoCamera, null, Modifier.size(18.dp))
+                        photoCounts[pin.id]?.let { n ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.PhotoCamera, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.width(4.dp))
+                                Text("$n", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     },
                 )
             }

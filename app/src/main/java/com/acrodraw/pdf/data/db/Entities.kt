@@ -1,5 +1,6 @@
 package com.acrodraw.pdf.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -20,10 +21,42 @@ data class ProjectEntity(
     val archived: Boolean = false,
 )
 
+/**
+ * Carpeta de planos. En el primer nivel son las especialidades (Arquitectura, Estructuras…);
+ * dentro pueden tener subcarpetas a cualquier profundidad (Bloque A, Bloque B…).
+ */
+@Entity(
+    tableName = "specialties",
+    foreignKeys = [ForeignKey(ProjectEntity::class, ["id"], ["projectId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("projectId"), Index("parentId")],
+)
+data class SpecialtyEntity(
+    @PrimaryKey val id: String = newId(),
+    val projectId: String,
+    val name: String,
+    val colorArgb: Long,
+    val sortOrder: Int = 0,
+    /** Carpeta madre; null = especialidad de primer nivel. */
+    val parentId: String? = null,
+)
+
+/** Especialidades que se crean con cada proyecto nuevo (nombre y color). */
+val DEFAULT_SPECIALTIES = listOf(
+    "Arquitectura" to 0xFF1F4E8CL,
+    "Estructuras" to 0xFF8C3B1F,
+    "Instalaciones sanitarias" to 0xFF1F7A8C,
+    "Instalaciones eléctricas" to 0xFFC08A00,
+    "Instalaciones mecánicas" to 0xFF5B4A8C,
+)
+
+/**
+ * Un plano. Varios planos pueden compartir el mismo archivo PDF cuando se separan
+ * sus hojas al importar: cada uno muestra [pageCount] páginas desde [firstPage].
+ */
 @Entity(
     tableName = "documents",
     foreignKeys = [ForeignKey(ProjectEntity::class, ["id"], ["projectId"], onDelete = ForeignKey.CASCADE)],
-    indices = [Index("projectId")],
+    indices = [Index("projectId"), Index("specialtyId")],
 )
 data class DocumentEntity(
     @PrimaryKey val id: String = newId(),
@@ -35,6 +68,10 @@ data class DocumentEntity(
     val pageCount: Int,
     val revision: String = "",
     val importedAt: Long = System.currentTimeMillis(),
+    /** Primera página del archivo que pertenece a este plano (0 si es el PDF completo). */
+    @ColumnInfo(defaultValue = "0") val firstPage: Int = 0,
+    /** Especialidad; null = "Sin especialidad". Sin clave foránea para poder migrar sin recrear la tabla. */
+    val specialtyId: String? = null,
 )
 
 @Entity(

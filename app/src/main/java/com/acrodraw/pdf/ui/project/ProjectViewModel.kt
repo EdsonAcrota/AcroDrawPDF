@@ -1,0 +1,164 @@
+package com.acrodraw.pdf.ui.project
+
+import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.acrodraw.pdf.data.db.DocumentDao
+import com.acrodraw.pdf.data.db.DocumentEntity
+import com.acrodraw.pdf.data.db.PinDao
+import com.acrodraw.pdf.data.db.PinStatus
+import com.acrodraw.pdf.data.db.ProjectDao
+import com.acrodraw.pdf.data.db.SpecialtyDao
+import com.acrodraw.pdf.data.db.CustomFieldDao
+import com.acrodraw.pdf.data.db.CustomFieldEntity
+import com.acrodraw.pdf.data.db.FieldType
+import com.acrodraw.pdf.data.db.SpecialtyEntity
+import com.acrodraw.pdf.data.pdf.PdfImporter
+import com.acrodraw.pdf.data.pdf.PrepareResult
+import com.acrodraw.pdf.data.pdf.PreparedImport
+import com.acrodraw.pdf.data.repo.DocumentRepository
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class DocumentSummary(val document: DocumentEntity, val statusCounts: Map<PinStatus, Int>)
+
+@HiltViewModel
+class ProjectViewModel @Inject constructor(
+    savedState: SavedStateHandle,
+    projectDao: ProjectDao,
+    private val documentDao: DocumentDao,
+    pinDao: PinDao,
+    private val specialtyDao: SpecialtyDao,
+    private val fieldDao: CustomFieldDao,
+    private val importer: PdfImporter,
+    private val documents: DocumentRepository,
+) : ViewModel() {
+    private val projectId: String = checkNotNull(savedState["projectId"])
+
+    val project = projectDao.observe(projectId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val specialties = specialtyDao.observeByProject(projectId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Árbol de carpetas con sus planos; null mientras carga. Las carpetas vacías también aparecen. */
+    val tree = combine(
+        documentDao.observeByProject(projectId),
+        pinDao.observeCountsByDocument(projectId),
+        specialtyDao.observeByProject(projectId),
+    ) { docs, counts, specialties ->
+        val byDoc = counts.groupBy { it.ownerId }
+        val summaries = docs
+            .sortedBy { it.importedAt }
+            .map { d -> DocumentSummary(d, byDoc[d.id].orEmpty().associate { it.status to it.n }) }
+        buildFolderTree(specialties, summaries)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Campos adicionales de los pines de este proyecto. */
+    val fields = fieldDao.observeByProject(projectId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun saveField(existing: CustomFieldEntity?, name: String, type: FieldType, options: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            fieldDao.upsert(
+                existing?.copy(name = name.trim(), type = type, options = options.trim())
+                    ?: CustomFieldEntity(projectId = projectId, name = name.trim(), type = type, options = options.trim(), sortOrder = fieldDao.nextOrder(projectId)),
+            )
+        }
+    }
+
+    /** Borra el campo y sus valores en todos los pines. */
+    fun deleteField(field: CustomFieldEntity) {
+        viewModelScope.launch { fieldDao.delete(field) }
+    }
+
+    private val _busy = MutableStateFlow(false)
+    val busy = _busy.asStateFlow()
+
+    /** PDF leído esperando confirmación (especialidad y separar hojas). */
+    private val _pending = MutableStateFlow<PreparedImport?>(null)
+    val pending = _pending.asStateFlow()
+
+    private val _messages = Channel<String>(Channel.BUFFERED)
+    val messages = _messages.receiveAsFlow()
+
+    fun startImport(uri: Uri) {
+        viewModelScope.launch {
+            _busy.value = true
+            when (val r = importer.prepare(projectId, uri)) {
+                is PrepareResult.Ready -> _pending.value = r.import
+                is PrepareResult.Failed -> _messages.send(r.message)
+            }
+            _busy.value = false
+        }
+    }
+
+    fun confirmImport(specialtyId: String?, splitSheets: Boolean, onSingle: (String) -> Unit) {
+        val prepared = _pending.value ?: return
+        _pending.value = null
+        viewModelScope.launch {
+            _busy.value = true
+            val ids = importer.commit(projectId, prepared, specialtyId, splitSheets)
+            _busy.value = false
+            if (ids.size == 1) onSingle(ids.first()) else _messages.send("Se crearon ${ids.size} planos, uno por hoja.")
+        }
+    }
+
+    fun cancelImport() {
+        _pending.value?.let(importer::discard)
+        _pending.value = null
+    }
+
+    fun rename(document: DocumentEntity, name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch { documents.rename(document.id, name) }
+    }
+
+    fun setSpecialty(document: DocumentEntity, specialtyId: String?) {
+        viewModelScope.launch { documents.setSpecialty(document.id, specialtyId) }
+    }
+
+    fun delete(document: DocumentEntity) {
+        viewModelScope.launch {
+            documents.delete(document)
+            _messages.send("Plano «${document.name}» eliminado.")
+        }
+    }
+
+    /** Crea (con [parent] como carpeta madre) o edita una carpeta. */
+    fun saveFolder(existing: SpecialtyEntity?, parent: SpecialtyEntity?, name: String, color: Long) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val s = existing?.copy(name = name.trim(), colorArgb = color)
+                ?: SpecialtyEntity(
+                    projectId = projectId,
+                    name = name.trim(),
+                    colorArgb = color,
+                    sortOrder = specialtyDao.nextOrder(projectId),
+                    parentId = parent?.id,
+                )
+            specialtyDao.upsert(s)
+        }
+    }
+
+    fun moveFolder(folder: SpecialtyEntity, newParentId: String?) {
+        if (newParentId == folder.id) return
+        viewModelScope.launch { specialtyDao.upsert(folder.copy(parentId = newParentId)) }
+    }
+
+    /** Al borrar una carpeta, sus planos y subcarpetas suben a la carpeta madre; nada se pierde. */
+    fun deleteFolder(folder: SpecialtyEntity) {
+        viewModelScope.launch {
+            documentDao.moveFolderContents(folder.id, folder.parentId)
+            specialtyDao.reparentChildren(folder.id, folder.parentId)
+            specialtyDao.delete(folder)
+        }
+    }
+}

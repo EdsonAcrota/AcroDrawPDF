@@ -11,6 +11,12 @@ interface ProjectDao {
     @Query("SELECT * FROM projects WHERE archived = 0 ORDER BY updatedAt DESC")
     fun observeActive(): Flow<List<ProjectEntity>>
 
+    @Query("SELECT * FROM projects WHERE id = :id")
+    fun observe(id: String): Flow<ProjectEntity?>
+
+    @Query("UPDATE projects SET updatedAt = :time WHERE id = :id")
+    suspend fun touch(id: String, time: Long = System.currentTimeMillis())
+
     @Upsert
     suspend fun upsert(project: ProjectEntity)
 
@@ -18,13 +24,86 @@ interface ProjectDao {
     suspend fun delete(project: ProjectEntity)
 }
 
+/** Conteo de pines por estado para un dueño (proyecto o documento). */
+data class StatusCount(val ownerId: String, val status: PinStatus, val n: Int)
+
+data class DocCount(val projectId: String, val n: Int)
+
+data class OwnerCount(val ownerId: String, val n: Int)
+
 @Dao
 interface DocumentDao {
     @Query("SELECT * FROM documents WHERE projectId = :projectId ORDER BY importedAt DESC")
     fun observeByProject(projectId: String): Flow<List<DocumentEntity>>
 
+    @Query("SELECT * FROM documents WHERE id = :id")
+    fun observe(id: String): Flow<DocumentEntity?>
+
+    @Query("SELECT * FROM documents WHERE id = :id")
+    suspend fun get(id: String): DocumentEntity?
+
+    @Query("SELECT * FROM documents WHERE projectId = :projectId AND sha256 = :sha LIMIT 1")
+    suspend fun findBySha(projectId: String, sha: String): DocumentEntity?
+
+    @Query("SELECT projectId, COUNT(*) AS n FROM documents GROUP BY projectId")
+    fun observeCountsByProject(): Flow<List<DocCount>>
+
+    /** Primer documento de cada proyecto, para la miniatura de la tarjeta. */
+    @Query("SELECT * FROM documents d WHERE importedAt = (SELECT MIN(importedAt) FROM documents WHERE projectId = d.projectId)")
+    fun observeFirstDocuments(): Flow<List<DocumentEntity>>
+
     @Upsert
     suspend fun upsert(document: DocumentEntity)
+
+    @Upsert
+    suspend fun upsertAll(documents: List<DocumentEntity>)
+
+    @Query("UPDATE documents SET name = :name WHERE id = :id")
+    suspend fun rename(id: String, name: String)
+
+    @Query("UPDATE documents SET specialtyId = :specialtyId WHERE id = :id")
+    suspend fun setSpecialty(id: String, specialtyId: String?)
+
+    /** Pasa los planos de una carpeta a otra (null = sin carpeta). */
+    @Query("UPDATE documents SET specialtyId = :to WHERE specialtyId = :from")
+    suspend fun moveFolderContents(from: String, to: String?)
+
+    @Query("SELECT COUNT(*) FROM documents WHERE filePath = :filePath")
+    suspend fun countUsingFile(filePath: String): Int
+
+    @Delete
+    suspend fun delete(document: DocumentEntity)
+}
+
+@Dao
+interface SpecialtyDao {
+    @Query("SELECT * FROM specialties WHERE projectId = :projectId ORDER BY sortOrder, name")
+    fun observeByProject(projectId: String): Flow<List<SpecialtyEntity>>
+
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) + 1 FROM specialties WHERE projectId = :projectId")
+    suspend fun nextOrder(projectId: String): Int
+
+    /** Sube las subcarpetas de una carpeta a otra (null = primer nivel). */
+    @Query("UPDATE specialties SET parentId = :to WHERE parentId = :from")
+    suspend fun reparentChildren(from: String, to: String?)
+
+    @Upsert
+    suspend fun upsert(specialty: SpecialtyEntity)
+
+    @Upsert
+    suspend fun upsertAll(specialties: List<SpecialtyEntity>)
+
+    @Delete
+    suspend fun delete(specialty: SpecialtyEntity)
+}
+
+@Dao
+interface PageDao {
+    @Query("SELECT * FROM pages WHERE documentId = :documentId ORDER BY pageIndex")
+    fun observeByDocument(documentId: String): Flow<List<PageEntity>>
+
+    @Upsert
+    suspend fun upsertAll(pages: List<PageEntity>)
 }
 
 @Dao
@@ -32,8 +111,17 @@ interface PinDao {
     @Query("SELECT * FROM pins WHERE documentId = :documentId ORDER BY number")
     fun observeByDocument(documentId: String): Flow<List<PinEntity>>
 
+    @Query("SELECT * FROM pins WHERE id = :id")
+    suspend fun get(id: String): PinEntity?
+
     @Query("SELECT COALESCE(MAX(number), 0) + 1 FROM pins WHERE documentId = :documentId")
     suspend fun nextNumber(documentId: String): Int
+
+    @Query("SELECT d.projectId AS ownerId, p.status AS status, COUNT(*) AS n FROM pins p JOIN documents d ON p.documentId = d.id GROUP BY d.projectId, p.status")
+    fun observeCountsByProject(): Flow<List<StatusCount>>
+
+    @Query("SELECT documentId AS ownerId, status, COUNT(*) AS n FROM pins WHERE documentId IN (SELECT id FROM documents WHERE projectId = :projectId) GROUP BY documentId, status")
+    fun observeCountsByDocument(projectId: String): Flow<List<StatusCount>>
 
     @Upsert
     suspend fun upsert(pin: PinEntity)
@@ -44,12 +132,55 @@ interface PinDao {
 
 @Dao
 interface PhotoDao {
-    @Query("SELECT * FROM photos WHERE pinId = :pinId ORDER BY sortOrder")
+    @Query("SELECT * FROM photos WHERE pinId = :pinId ORDER BY sortOrder, takenAt")
     fun observeByPin(pinId: String): Flow<List<PhotoEntity>>
+
+    @Query("SELECT * FROM photos WHERE pinId = :pinId")
+    suspend fun listByPin(pinId: String): List<PhotoEntity>
+
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) + 1 FROM photos WHERE pinId = :pinId")
+    suspend fun nextOrder(pinId: String): Int
+
+    /** Número de fotos por pin de un plano, para la lista de observaciones. */
+    @Query("SELECT ph.pinId AS ownerId, COUNT(*) AS n FROM photos ph JOIN pins p ON ph.pinId = p.id WHERE p.documentId = :documentId GROUP BY ph.pinId")
+    fun observeCountsByDocument(documentId: String): Flow<List<OwnerCount>>
 
     @Upsert
     suspend fun upsert(photo: PhotoEntity)
 
+    @Upsert
+    suspend fun upsertAll(photos: List<PhotoEntity>)
+
     @Delete
     suspend fun delete(photo: PhotoEntity)
+}
+
+@Dao
+interface CustomFieldDao {
+    @Query("SELECT * FROM custom_fields WHERE projectId = :projectId ORDER BY sortOrder, name")
+    fun observeByProject(projectId: String): Flow<List<CustomFieldEntity>>
+
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) + 1 FROM custom_fields WHERE projectId = :projectId")
+    suspend fun nextOrder(projectId: String): Int
+
+    @Upsert
+    suspend fun upsert(field: CustomFieldEntity)
+
+    @Delete
+    suspend fun delete(field: CustomFieldEntity)
+
+    @Query("SELECT * FROM custom_field_values WHERE pinId = :pinId")
+    fun observeValues(pinId: String): Flow<List<CustomFieldValueEntity>>
+
+    @Query("SELECT * FROM custom_field_values WHERE pinId = :pinId")
+    suspend fun listValues(pinId: String): List<CustomFieldValueEntity>
+
+    @Upsert
+    suspend fun upsertValue(value: CustomFieldValueEntity)
+
+    @Upsert
+    suspend fun upsertValues(values: List<CustomFieldValueEntity>)
+
+    @Query("DELETE FROM custom_field_values WHERE pinId = :pinId AND fieldId = :fieldId")
+    suspend fun clearValue(pinId: String, fieldId: String)
 }

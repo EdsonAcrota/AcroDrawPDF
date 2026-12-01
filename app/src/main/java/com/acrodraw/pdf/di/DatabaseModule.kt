@@ -3,6 +3,8 @@ package com.acrodraw.pdf.di
 import android.content.Context
 import androidx.room.Room
 import com.acrodraw.pdf.data.db.AcroDrawDatabase
+import com.acrodraw.pdf.data.db.MIGRATION_1_2
+import com.acrodraw.pdf.data.db.MIGRATION_2_3
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -16,10 +18,15 @@ object DatabaseModule {
     @Provides
     @Singleton
     fun database(@ApplicationContext context: Context): AcroDrawDatabase =
-        Room.databaseBuilder(context, AcroDrawDatabase::class.java, "acrodraw.db").build()
+        Room.databaseBuilder(context, AcroDrawDatabase::class.java, "acrodraw.db")
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .build()
 
     @Provides fun projectDao(db: AcroDrawDatabase) = db.projectDao()
     @Provides fun documentDao(db: AcroDrawDatabase) = db.documentDao()
+    @Provides fun pageDao(db: AcroDrawDatabase) = db.pageDao()
+    @Provides fun specialtyDao(db: AcroDrawDatabase) = db.specialtyDao()
     @Provides fun pinDao(db: AcroDrawDatabase) = db.pinDao()
     @Provides fun photoDao(db: AcroDrawDatabase) = db.photoDao()
+    @Provides fun customFieldDao(db: AcroDrawDatabase) = db.customFieldDao()
 }

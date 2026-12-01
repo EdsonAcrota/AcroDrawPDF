@@ -409,7 +409,8 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                                 translationY = pan.y
                             }
                             .size(with(density) { pageW.toDp() }, with(density) { pageH.toDp() })
-                            .shadow(6.dp)
+                            // La sombra escalada con mucho zoom es costosa en GPUs modestas: solo sin zoom.
+                            .then(if (zoom < 1.05f) Modifier.shadow(6.dp) else Modifier)
                             .background(Color.White)
                             .then(if (measureTool != null) Modifier.pointerInput(page, pageW, measureTool, measurements) {
                                 // Mantener, ajustar con la lupa y soltar para fijar el punto.

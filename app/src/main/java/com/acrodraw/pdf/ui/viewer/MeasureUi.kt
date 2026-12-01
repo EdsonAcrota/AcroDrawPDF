@@ -242,7 +242,8 @@ fun MeasureToolbar(
                     )
                 }
                 if (points > 0) IconButton(onClick = onUndo) { Icon(Icons.AutoMirrored.Outlined.Undo, "Quitar último punto") }
-                val canFinish = (tool == MeasureTool.POLYLINE && points >= 2) || (tool == MeasureTool.AREA && points >= 3)
+                val canFinish = (tool == MeasureTool.POLYLINE && points >= 2) || (tool == MeasureTool.AREA && points >= 3) ||
+                    (tool == MeasureTool.CALIBRATE && points == 2)
                 if (canFinish) IconButton(onClick = onFinish) { Icon(Icons.Outlined.Check, "Terminar medición") }
                 IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "Salir de medición") }
             }
@@ -264,8 +265,8 @@ fun MeasureToolbar(
 }
 
 private fun hint(tool: MeasureTool, points: Int, live: String?): String = when (tool) {
-    MeasureTool.CALIBRATE -> if (points == 0) "Mantén el dedo en el inicio de una cota conocida, ajusta con la lupa y suelta" else "Ahora el final de la cota"
-    MeasureTool.DISTANCE -> if (points == 0) "Mantén el dedo, ajusta con la lupa y suelta en el primer punto" else "Ahora el segundo punto"
+    MeasureTool.CALIBRATE -> if (points == 0) "Mantén el dedo en el inicio de una cota conocida, ajusta con la lupa y suelta" else if (points == 1) "Ahora el final de la cota" else "Arrastra las cruces si hace falta y toca ✓"
+    MeasureTool.DISTANCE -> if (points == 0) "Mantén el dedo, ajusta con la lupa y suelta. Arrastra una cruz para moverla" else "Ahora el segundo punto"
     MeasureTool.POLYLINE -> if (points < 2) "Marca los puntos del recorrido (suelta para fijar cada uno)" else "Longitud: $live · ✓ para terminar"
     MeasureTool.AREA -> if (points < 3) "Marca los vértices del área (suelta para fijar cada uno)" else "Área: $live · ✓ para terminar"
 }

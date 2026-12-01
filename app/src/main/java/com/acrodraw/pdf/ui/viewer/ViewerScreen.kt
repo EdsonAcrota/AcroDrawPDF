@@ -175,7 +175,14 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     val pagePins = pins.filter { it.pageIndex == page && (statusFilter == null || it.status == statusFilter) }
     val selected = pins.firstOrNull { it.id == selectedId }
     val pageScale = scales[page]
-    val pageMeasurements = measurements.filter { it.pageIndex == page }
+    // Punto de una medición guardada que se está moviendo: (id, puntos provisionales).
+    var movingMeasure by remember { mutableStateOf<Pair<String, List<NPoint>>?>(null) }
+    val pageMeasurements = measurements.filter { it.pageIndex == page }.map { m ->
+        val mv = movingMeasure
+        if (mv != null && mv.first == m.id && pageInfo != null && pageScale != null) {
+            m.copy(points = MeasureMath.encode(mv.second), value = ViewerViewModel.measureValue(m.type, mv.second, pageInfo, pageScale.metersPerPoint))
+        } else m
+    }
 
     fun finishDraft() {
         val tool = measureTool ?: return
@@ -183,7 +190,10 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
             MeasureTool.DISTANCE -> MeasurementType.DISTANCE
             MeasureTool.POLYLINE -> MeasurementType.POLYLINE
             MeasureTool.AREA -> MeasurementType.AREA
-            MeasureTool.CALIBRATE -> return
+            MeasureTool.CALIBRATE -> {
+                if (draft.size == 2) calibratePoints = draft[0] to draft[1]
+                return
+            }
         }
         viewModel.addMeasurement(page, type, draft)
         draft = emptyList()
@@ -191,9 +201,9 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
 
     fun addMeasurePoint(p: NPoint) {
         val tool = measureTool ?: return
+        if (tool == MeasureTool.CALIBRATE && draft.size >= 2) return
         draft = draft + p
         when {
-            tool == MeasureTool.CALIBRATE && draft.size == 2 -> { calibratePoints = draft[0] to draft[1]; draft = emptyList() }
             tool == MeasureTool.DISTANCE && draft.size == 2 -> finishDraft()
         }
     }
@@ -399,27 +409,70 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                             .size(with(density) { pageW.toDp() }, with(density) { pageH.toDp() })
                             .shadow(6.dp)
                             .background(Color.White)
-                            .then(if (measureTool != null) Modifier.pointerInput(page, pageW, measureTool) {
+                            .then(if (measureTool != null) Modifier.pointerInput(page, pageW, measureTool, measurements) {
                                 // Mantener, ajustar con la lupa y soltar para fijar el punto.
+                                // Si se toca cerca de un punto ya marcado, se arrastra ese punto.
                                 fun norm(p: Offset) = NPoint((p.x / size.width).coerceIn(0f, 1f), (p.y / size.height).coerceIn(0f, 1f))
+                                fun near(a: NPoint, p: Offset, r: Float) = hypot(a.x * size.width - p.x, a.y * size.height - p.y) < r
+                                val saved = measurements.filter { it.pageIndex == page }
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
+                                    val grab = 22.dp.toPx() / zoom
+                                    val draftIndex = draft.indexOfFirst { near(it, down.position, grab) }
+                                    val savedHit: Pair<MeasurementEntity, Int>? = if (draftIndex >= 0) null else saved.firstNotNullOfOrNull { m ->
+                                        MeasureMath.decode(m.points).indexOfFirst { near(it, down.position, grab) }.takeIf { it >= 0 }?.let { m to it }
+                                    }
+                                    // Al mover, el punto sigue al dedo sin saltar a la posición del toque.
+                                    val start = when {
+                                        draftIndex >= 0 -> draft[draftIndex]
+                                        savedHit != null -> MeasureMath.decode(savedHit.first.points)[savedHit.second]
+                                        else -> norm(down.position)
+                                    }
+                                    fun current(p: Offset) = NPoint(
+                                        (start.x + (p.x - down.position.x) / size.width).coerceIn(0f, 1f),
+                                        (start.y + (p.y - down.position.y) / size.height).coerceIn(0f, 1f),
+                                    )
+                                    fun setPoint(p: NPoint) {
+                                        if (draftIndex >= 0) draft = draft.toMutableList().also { it[draftIndex] = p }
+                                        savedHit?.let { (m, i) ->
+                                            movingMeasure = m.id to MeasureMath.decode(m.points).toMutableList().also { it[i] = p }
+                                        }
+                                    }
+                                    val moving = draftIndex >= 0 || savedHit != null
+                                    if (moving) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     var pos = down.position
-                                    var placed = false
-                                    loupe = norm(pos)
+                                    var released = false
+                                    loupe = start
                                     while (true) {
                                         val event = awaitPointerEvent()
                                         if (event.changes.count { it.pressed } > 1) break
                                         val c = event.changes.firstOrNull { it.id == down.id } ?: break
                                         // Si soltó sobre un pin o una etiqueta, ese elemento ya atendió el toque.
-                                        if (!c.pressed) { placed = !c.isConsumed; break }
+                                        if (!c.pressed) { released = !c.isConsumed || moving; break }
                                         pos = c.position
-                                        loupe = norm(pos)
+                                        loupe = current(pos)
+                                        if (moving) setPoint(current(pos))
                                     }
                                     loupe = null
-                                    if (placed) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        addMeasurePoint(norm(pos))
+                                    val end = current(pos)
+                                    when {
+                                        savedHit != null -> {
+                                            val (m, i) = savedHit
+                                            val pts = MeasureMath.decode(m.points).toMutableList().also { it[i] = end }
+                                            val info = pageInfo
+                                            val mpp = pageScale?.metersPerPoint
+                                            if (released && info != null && mpp != null) {
+                                                viewModel.updateMeasurement(
+                                                    m.copy(points = MeasureMath.encode(pts), value = ViewerViewModel.measureValue(m.type, pts, info, mpp)),
+                                                )
+                                            }
+                                            movingMeasure = null
+                                        }
+                                        draftIndex >= 0 -> if (!released) setPoint(start)
+                                        released -> {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            addMeasurePoint(end)
+                                        }
                                     }
                                 }
                             } else Modifier)
@@ -532,7 +585,7 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                         pageW = pageW,
                         pageH = pageH,
                         mag = zoom * LOUPE_MAG,
-                        draft = draft,
+                        draft = if (movingMeasure != null) emptyList() else draft,
                         closeArea = measureTool == MeasureTool.AREA,
                         modifier = Modifier
                             .offset { IntOffset(left.roundToInt(), top.roundToInt()) }

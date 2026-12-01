@@ -7,7 +7,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,6 +85,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -100,14 +106,18 @@ import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.ui.components.PinMarker
 import com.acrodraw.pdf.ui.theme.label
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private const val MIN_ZOOM = 1f
-private const val MAX_ZOOM = 16f
+private const val MAX_ZOOM = 40f
+private const val LOUPE_MAG = 3f
+private val LOUPE = 132.dp
 private const val FOCUS_ZOOM = 2.5f
 private val MARKER = 36.dp
 
@@ -154,6 +164,8 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     var calibratePoints by remember { mutableStateOf<Pair<NPoint, NPoint>?>(null) }
     var showRatioDialog by remember { mutableStateOf(false) }
     var selectedMeasurement by remember { mutableStateOf<MeasurementEntity?>(null) }
+    var loupe by remember { mutableStateOf<NPoint?>(null) }
+    var loupeSharp by remember { mutableStateOf<Pair<NPoint, ImageBitmap>?>(null) }
     LaunchedEffect(page, measureTool) { draft = emptyList() }
 
     val pageInfo: PageEntity? = pages.getOrNull(page)
@@ -250,6 +262,28 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
         }
     }
 
+    // Render nítido de la zona de la lupa mientras se arrastra el dedo.
+    val loupePx = with(density) { LOUPE.toPx() }
+    LaunchedEffect(page, pageInfo, pageW) {
+        loupeSharp = null
+        val info = pageInfo ?: return@LaunchedEffect
+        snapshotFlow { loupe to zoom }.collectLatest { (p, z) ->
+            if (p == null) { loupeSharp = null; return@collectLatest }
+            delay(30)
+            val pxPerPt = z * LOUPE_MAG * pageW / info.widthPt
+            val size = loupePx.roundToInt()
+            val bitmap = viewModel.renderRegion(
+                index = page,
+                outW = size,
+                outH = size,
+                scale = pxPerPt,
+                leftPt = p.x * info.widthPt - size / 2f / pxPerPt,
+                topPt = p.y * info.heightPt - size / 2f / pxPerPt,
+            ) ?: return@collectLatest
+            loupeSharp = p to bitmap.asImageBitmap()
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -315,15 +349,39 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                     .clip(MaterialTheme.shapes.extraSmall)
                     .background(MaterialTheme.colorScheme.surfaceContainer)
                     .onSizeChanged { viewSize = it }
-                    .pointerInput(aspect) {
-                        detectTransformGestures { centroid, panChange, zoomChange, _ ->
-                            val (_, o) = fitPage(IntSize(size.width, size.height), aspect)
-                            val old = zoom
-                            val new = (old * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
-                            // Mantiene fijo el punto del plano que está bajo los dedos.
-                            val c = centroid - o
-                            pan = (pan - c) * (new / old) + c + panChange
-                            zoom = new
+                    .pointerInput(aspect, measureTool != null) {
+                        // Al medir, un dedo coloca puntos: el desplazamiento y el zoom se hacen con dos dedos.
+                        val measuring = measureTool != null
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var pastSlop = false
+                            var accZoom = 1f
+                            var accPan = Offset.Zero
+                            do {
+                                val event = awaitPointerEvent()
+                                val fingers = event.changes.count { it.pressed }
+                                if (event.changes.none { it.isConsumed } && (!measuring || fingers >= 2)) {
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    if (!pastSlop) {
+                                        accZoom *= zoomChange
+                                        accPan += panChange
+                                        val zoomMotion = abs(1 - accZoom) * event.calculateCentroidSize(useCurrent = false)
+                                        pastSlop = zoomMotion > slop || accPan.getDistance() > slop
+                                    }
+                                    if (pastSlop) {
+                                        val (_, o) = fitPage(IntSize(size.width, size.height), aspect)
+                                        val old = zoom
+                                        val new = (old * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                                        // Mantiene fijo el punto del plano que está bajo los dedos.
+                                        val c = event.calculateCentroid(useCurrent = false) - o
+                                        pan = (pan - c) * (new / old) + c + panChange
+                                        zoom = new
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
                         }
                     },
             ) {
@@ -341,10 +399,34 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                             .size(with(density) { pageW.toDp() }, with(density) { pageH.toDp() })
                             .shadow(6.dp)
                             .background(Color.White)
+                            .then(if (measureTool != null) Modifier.pointerInput(page, pageW, measureTool) {
+                                // Mantener, ajustar con la lupa y soltar para fijar el punto.
+                                fun norm(p: Offset) = NPoint((p.x / size.width).coerceIn(0f, 1f), (p.y / size.height).coerceIn(0f, 1f))
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    var pos = down.position
+                                    var placed = false
+                                    loupe = norm(pos)
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        if (event.changes.count { it.pressed } > 1) break
+                                        val c = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        // Si soltó sobre un pin o una etiqueta, ese elemento ya atendió el toque.
+                                        if (!c.pressed) { placed = !c.isConsumed; break }
+                                        pos = c.position
+                                        loupe = norm(pos)
+                                    }
+                                    loupe = null
+                                    if (placed) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        addMeasurePoint(norm(pos))
+                                    }
+                                }
+                            } else Modifier)
                             .pointerInput(page, pageW, pagePins, measureTool) {
+                                if (measureTool != null) return@pointerInput
                                 detectTapGestures(
                                     onLongPress = { p ->
-                                        if (measureTool != null) return@detectTapGestures
                                         // Si se mantuvo pulsado sobre un pin, lo gestiona el arrastre del pin.
                                         val grab = with(density) { MARKER.toPx() } / 2 / zoom
                                         val onPin = pagePins.any { hypot(it.x * pageW - p.x, it.y * pageH - p.y) < grab }
@@ -358,10 +440,7 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                                             animateView(target, newPan)
                                         }
                                     },
-                                    onTap = { p ->
-                                        if (measureTool != null) addMeasurePoint(NPoint(p.x / size.width, p.y / size.height))
-                                        else selectedId = null
-                                    },
+                                    onTap = { selectedId = null },
                                 )
                             },
                     ) {
@@ -437,6 +516,28 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                             }
                         }
                     }
+                }
+
+                loupe?.let { p ->
+                    // La lupa va por encima del dedo (o debajo si no cabe) para no taparla.
+                    val finger = origin + pan + Offset(p.x * pageW, p.y * pageH) * zoom
+                    val gap = with(density) { 56.dp.toPx() }
+                    val above = finger.y - gap - loupePx
+                    val top = if (above >= 0f) above else finger.y + gap
+                    val left = (finger.x - loupePx / 2).coerceIn(0f, (viewSize.width - loupePx).coerceAtLeast(0f))
+                    Loupe(
+                        point = p,
+                        base = baseImage,
+                        sharp = loupeSharp,
+                        pageW = pageW,
+                        pageH = pageH,
+                        mag = zoom * LOUPE_MAG,
+                        draft = draft,
+                        closeArea = measureTool == MeasureTool.AREA,
+                        modifier = Modifier
+                            .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
+                            .size(LOUPE),
+                    )
                 }
 
                 val tool = measureTool

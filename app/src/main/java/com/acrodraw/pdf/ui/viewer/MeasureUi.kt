@@ -39,7 +39,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -88,7 +96,8 @@ fun MeasureOverlay(
 ) {
     Canvas(Modifier.fillMaxSize()) {
         val stroke = 2.5.dp.toPx() / zoom
-        val dot = 4.dp.toPx() / zoom
+        val arm = 7.dp.toPx() / zoom
+        val thin = 1.2.dp.toPx() / zoom
         fun px(p: NPoint) = Offset(p.x * size.width, p.y * size.height)
         fun path(points: List<NPoint>, close: Boolean) = Path().apply {
             points.forEachIndexed { i, p -> val o = px(p); if (i == 0) moveTo(o.x, o.y) else lineTo(o.x, o.y) }
@@ -99,13 +108,13 @@ fun MeasureOverlay(
             val closed = m.type == MeasurementType.AREA
             if (closed) drawPath(path(pts, true), MeasureColor.copy(alpha = 0.15f))
             drawPath(path(pts, closed), MeasureColor, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            pts.forEach { drawCircle(MeasureColor, dot, px(it)) }
+            pts.forEach { drawCross(px(it), arm, thin, MeasureColor) }
         }
         if (draft.isNotEmpty()) {
             val closed = draftTool == MeasureTool.AREA && draft.size > 2
             if (closed) drawPath(path(draft, true), DraftColor.copy(alpha = 0.12f))
             drawPath(path(draft, closed), DraftColor, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            draft.forEach { drawCircle(Color.White, dot * 1.6f, px(it)); drawCircle(DraftColor, dot, px(it)) }
+            draft.forEach { drawCross(px(it), arm * 1.3f, thin, DraftColor, halo = true) }
         }
     }
     measurements.forEach { m ->
@@ -133,6 +142,72 @@ fun MeasureOverlay(
                 fontWeight = FontWeight.SemiBold,
             )
         }
+    }
+}
+
+/** Cruz fina centrada en [c]; con [halo] lleva un borde blanco para verse sobre líneas oscuras. */
+fun DrawScope.drawCross(c: Offset, arm: Float, width: Float, color: Color, halo: Boolean = false) {
+    if (halo) {
+        drawLine(Color.White, Offset(c.x - arm, c.y), Offset(c.x + arm, c.y), width * 3)
+        drawLine(Color.White, Offset(c.x, c.y - arm), Offset(c.x, c.y + arm), width * 3)
+    }
+    drawLine(color, Offset(c.x - arm, c.y), Offset(c.x + arm, c.y), width)
+    drawLine(color, Offset(c.x, c.y - arm), Offset(c.x, c.y + arm), width)
+}
+
+/**
+ * Lupa circular que amplía la zona bajo el dedo, con una cruz en el punto exacto.
+ * [mag] = píxeles de lupa por píxel de página ajustada. [sharp] es un render nítido
+ * de la zona, centrado en su propio punto; mientras llega se usa la imagen base.
+ */
+@Composable
+fun Loupe(
+    point: NPoint,
+    base: ImageBitmap?,
+    sharp: Pair<NPoint, ImageBitmap>?,
+    pageW: Float,
+    pageH: Float,
+    mag: Float,
+    draft: List<NPoint>,
+    closeArea: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier
+            .shadow(8.dp, CircleShape)
+            .clip(CircleShape)
+            .background(Color.White)
+            .border(2.dp, DraftColor, CircleShape),
+    ) {
+        val cx = size.width / 2
+        val cy = size.height / 2
+        // Página → lupa: el punto queda en el centro.
+        fun map(p: NPoint) = Offset(cx + (p.x - point.x) * pageW * mag, cy + (p.y - point.y) * pageH * mag)
+        if (sharp != null) {
+            val (sp, img) = sharp
+            val o = map(sp)
+            drawImage(img, topLeft = Offset(o.x - img.width / 2f, o.y - img.height / 2f))
+        } else if (base != null) {
+            withTransform({
+                translate(cx - point.x * pageW * mag, cy - point.y * pageH * mag)
+                scale(mag, mag, pivot = Offset.Zero)
+            }) {
+                drawImage(base, dstSize = IntSize(pageW.roundToInt(), pageH.roundToInt()))
+            }
+        }
+        val line = 2.dp.toPx()
+        val chain = draft + point
+        if (chain.size > 1) {
+            val path = Path().apply {
+                chain.forEachIndexed { i, p -> val o = map(p); if (i == 0) moveTo(o.x, o.y) else lineTo(o.x, o.y) }
+                if (closeArea && chain.size > 2) close()
+            }
+            drawPath(path, DraftColor.copy(alpha = 0.8f), style = Stroke(line, cap = StrokeCap.Round))
+        }
+        draft.forEach { drawCross(map(it), 8.dp.toPx(), 1.5.dp.toPx(), DraftColor) }
+        // Retícula del punto que se está colocando.
+        drawCross(Offset(cx, cy), size.width / 2, 1.dp.toPx(), Color(0xFFD32F2F))
+        drawCircle(Color(0xFFD32F2F), 3.dp.toPx(), Offset(cx, cy), style = Stroke(1.dp.toPx()))
     }
 }
 
@@ -189,10 +264,10 @@ fun MeasureToolbar(
 }
 
 private fun hint(tool: MeasureTool, points: Int, live: String?): String = when (tool) {
-    MeasureTool.CALIBRATE -> if (points == 0) "Toca el inicio de una cota conocida" else "Toca el final de la cota"
-    MeasureTool.DISTANCE -> if (points == 0) "Toca el primer punto" else "Toca el segundo punto"
-    MeasureTool.POLYLINE -> if (points < 2) "Toca los puntos del recorrido" else "Longitud: $live · ✓ para terminar"
-    MeasureTool.AREA -> if (points < 3) "Toca los vértices del área" else "Área: $live · ✓ para terminar"
+    MeasureTool.CALIBRATE -> if (points == 0) "Mantén el dedo en el inicio de una cota conocida, ajusta con la lupa y suelta" else "Ahora el final de la cota"
+    MeasureTool.DISTANCE -> if (points == 0) "Mantén el dedo, ajusta con la lupa y suelta en el primer punto" else "Ahora el segundo punto"
+    MeasureTool.POLYLINE -> if (points < 2) "Marca los puntos del recorrido (suelta para fijar cada uno)" else "Longitud: $live · ✓ para terminar"
+    MeasureTool.AREA -> if (points < 3) "Marca los vértices del área (suelta para fijar cada uno)" else "Área: $live · ✓ para terminar"
 }
 
 /** Distancia real entre los dos puntos tocados, para calibrar. */

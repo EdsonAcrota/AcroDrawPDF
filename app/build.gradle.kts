@@ -19,7 +19,22 @@ android {
         vectorDrawables { useSupportLibrary = true }
     }
 
+    signingConfigs {
+        // Clave de depuración fija y compartida, para que cada APK de prueba se instale
+        // encima del anterior sin borrar datos. No sirve para Google Play: la versión de
+        // la tienda se firma con una clave de subida que nunca se guarda en el repositorio.
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

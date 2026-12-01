@@ -20,6 +20,7 @@ object DatabaseModule {
 
     @Provides fun projectDao(db: AcroDrawDatabase) = db.projectDao()
     @Provides fun documentDao(db: AcroDrawDatabase) = db.documentDao()
+    @Provides fun pageDao(db: AcroDrawDatabase) = db.pageDao()
     @Provides fun pinDao(db: AcroDrawDatabase) = db.pinDao()
     @Provides fun photoDao(db: AcroDrawDatabase) = db.photoDao()
 }

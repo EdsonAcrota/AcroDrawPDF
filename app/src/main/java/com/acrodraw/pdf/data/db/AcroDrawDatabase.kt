@@ -22,6 +22,7 @@ import androidx.room.RoomDatabase
 abstract class AcroDrawDatabase : RoomDatabase() {
     abstract fun projectDao(): ProjectDao
     abstract fun documentDao(): DocumentDao
+    abstract fun pageDao(): PageDao
     abstract fun pinDao(): PinDao
     abstract fun photoDao(): PhotoDao
 }

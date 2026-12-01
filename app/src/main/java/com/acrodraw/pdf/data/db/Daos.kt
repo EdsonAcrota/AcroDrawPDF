@@ -11,6 +11,12 @@ interface ProjectDao {
     @Query("SELECT * FROM projects WHERE archived = 0 ORDER BY updatedAt DESC")
     fun observeActive(): Flow<List<ProjectEntity>>
 
+    @Query("SELECT * FROM projects WHERE id = :id")
+    fun observe(id: String): Flow<ProjectEntity?>
+
+    @Query("UPDATE projects SET updatedAt = :time WHERE id = :id")
+    suspend fun touch(id: String, time: Long = System.currentTimeMillis())
+
     @Upsert
     suspend fun upsert(project: ProjectEntity)
 
@@ -18,13 +24,46 @@ interface ProjectDao {
     suspend fun delete(project: ProjectEntity)
 }
 
+/** Conteo de pines por estado para un dueño (proyecto o documento). */
+data class StatusCount(val ownerId: String, val status: PinStatus, val n: Int)
+
+data class DocCount(val projectId: String, val n: Int)
+
 @Dao
 interface DocumentDao {
     @Query("SELECT * FROM documents WHERE projectId = :projectId ORDER BY importedAt DESC")
     fun observeByProject(projectId: String): Flow<List<DocumentEntity>>
 
+    @Query("SELECT * FROM documents WHERE id = :id")
+    fun observe(id: String): Flow<DocumentEntity?>
+
+    @Query("SELECT * FROM documents WHERE id = :id")
+    suspend fun get(id: String): DocumentEntity?
+
+    @Query("SELECT * FROM documents WHERE projectId = :projectId AND sha256 = :sha LIMIT 1")
+    suspend fun findBySha(projectId: String, sha: String): DocumentEntity?
+
+    @Query("SELECT projectId, COUNT(*) AS n FROM documents GROUP BY projectId")
+    fun observeCountsByProject(): Flow<List<DocCount>>
+
+    /** Primer documento de cada proyecto, para la miniatura de la tarjeta. */
+    @Query("SELECT * FROM documents d WHERE importedAt = (SELECT MIN(importedAt) FROM documents WHERE projectId = d.projectId)")
+    fun observeFirstDocuments(): Flow<List<DocumentEntity>>
+
     @Upsert
     suspend fun upsert(document: DocumentEntity)
+
+    @Delete
+    suspend fun delete(document: DocumentEntity)
+}
+
+@Dao
+interface PageDao {
+    @Query("SELECT * FROM pages WHERE documentId = :documentId ORDER BY pageIndex")
+    fun observeByDocument(documentId: String): Flow<List<PageEntity>>
+
+    @Upsert
+    suspend fun upsertAll(pages: List<PageEntity>)
 }
 
 @Dao
@@ -32,8 +71,17 @@ interface PinDao {
     @Query("SELECT * FROM pins WHERE documentId = :documentId ORDER BY number")
     fun observeByDocument(documentId: String): Flow<List<PinEntity>>
 
+    @Query("SELECT * FROM pins WHERE id = :id")
+    suspend fun get(id: String): PinEntity?
+
     @Query("SELECT COALESCE(MAX(number), 0) + 1 FROM pins WHERE documentId = :documentId")
     suspend fun nextNumber(documentId: String): Int
+
+    @Query("SELECT d.projectId AS ownerId, p.status AS status, COUNT(*) AS n FROM pins p JOIN documents d ON p.documentId = d.id GROUP BY d.projectId, p.status")
+    fun observeCountsByProject(): Flow<List<StatusCount>>
+
+    @Query("SELECT documentId AS ownerId, status, COUNT(*) AS n FROM pins WHERE documentId IN (SELECT id FROM documents WHERE projectId = :projectId) GROUP BY documentId, status")
+    fun observeCountsByDocument(projectId: String): Flow<List<StatusCount>>
 
     @Upsert
     suspend fun upsert(pin: PinEntity)

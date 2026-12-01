@@ -77,7 +77,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import android.app.ActivityManager
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -89,6 +91,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
@@ -107,7 +110,6 @@ import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.ui.components.PinMarker
 import com.acrodraw.pdf.ui.theme.label
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
@@ -151,6 +153,11 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val context = LocalContext.current
+    val lowRam = remember {
+        val am = context.getSystemService(ActivityManager::class.java)
+        am == null || am.isLowRamDevice || am.memoryClass <= 256
+    }
 
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
@@ -166,7 +173,6 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     var showRatioDialog by remember { mutableStateOf(false) }
     var selectedMeasurement by remember { mutableStateOf<MeasurementEntity?>(null) }
     var loupe by remember { mutableStateOf<NPoint?>(null) }
-    var loupeSharp by remember { mutableStateOf<Pair<NPoint, ImageBitmap>?>(null) }
     LaunchedEffect(page, measureTool) { draft = emptyList() }
 
     val pageInfo: PageEntity? = pages.getOrNull(page)
@@ -243,7 +249,8 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     val baseImage by produceState<ImageBitmap?>(null, page, pageW.roundToInt(), document?.id) {
         value = null
         if (pageW > 1f && document != null) {
-            val width = (pageW * 1.5f).roundToInt().coerceAtMost(3000)
+            // En equipos con poca memoria la imagen base se queda en la resolución de pantalla.
+            val width = if (lowRam) pageW.roundToInt().coerceAtMost(2048) else (pageW * 1.5f).roundToInt().coerceAtMost(3000)
             value = viewModel.renderPage(page, width)?.asImageBitmap()
         }
     }
@@ -273,27 +280,7 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
         }
     }
 
-    // Render nítido de la zona de la lupa mientras se arrastra el dedo.
     val loupePx = with(density) { LOUPE.toPx() }
-    LaunchedEffect(page, pageInfo, pageW) {
-        loupeSharp = null
-        val info = pageInfo ?: return@LaunchedEffect
-        snapshotFlow { loupe to zoom }.collectLatest { (p, z) ->
-            if (p == null) { loupeSharp = null; return@collectLatest }
-            delay(30)
-            val pxPerPt = z * LOUPE_MAG * pageW / info.widthPt
-            val size = loupePx.roundToInt()
-            val bitmap = viewModel.renderRegion(
-                index = page,
-                outW = size,
-                outH = size,
-                scale = pxPerPt,
-                leftPt = p.x * info.widthPt - size / 2f / pxPerPt,
-                topPt = p.y * info.heightPt - size / 2f / pxPerPt,
-            ) ?: return@collectLatest
-            loupeSharp = p to bitmap.asImageBitmap()
-        }
-    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -444,6 +431,9 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                                     val moving = draftIndex >= 0 || savedHit != null
                                     if (moving) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     var pos = down.position
+                                    // Al levantar el dedo la yema rueda y el punto se corre; se usa la
+                                    // posición de hace ~90 ms si el dedo ya estaba casi quieto.
+                                    val history = ArrayDeque<Pair<Long, Offset>>()
                                     var released = false
                                     loupe = start
                                     while (true) {
@@ -453,10 +443,17 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                                         // Si soltó sobre un pin o una etiqueta, ese elemento ya atendió el toque.
                                         if (!c.pressed) { released = !c.isConsumed || moving; break }
                                         pos = c.position
+                                        history.addLast(c.uptimeMillis to pos)
+                                        while (history.size > 12) history.removeFirst()
                                         loupe = current(pos)
                                         if (moving) setPoint(current(pos))
                                     }
                                     loupe = null
+                                    if (released) {
+                                        val now = history.lastOrNull()?.first ?: 0L
+                                        val settled = history.lastOrNull { now - it.first >= 90 }?.second
+                                        if (settled != null && (settled - pos).getDistance() < 24.dp.toPx()) pos = settled
+                                    }
                                     val end = current(pos)
                                     when {
                                         savedHit != null -> {
@@ -584,7 +581,8 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                     Loupe(
                         point = p,
                         base = baseImage,
-                        sharp = loupeSharp,
+                        detail = hiRes?.takeIf { it.page == page }?.image,
+                        detailRect = hiRes?.takeIf { it.page == page }?.let { Rect(it.left, it.top, it.left + it.width, it.top + it.height) },
                         pageW = pageW,
                         pageH = pageH,
                         mag = zoom * LOUPE_MAG,

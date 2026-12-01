@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -158,14 +159,15 @@ fun DrawScope.drawCross(c: Offset, arm: Float, width: Float, color: Color, halo:
 
 /**
  * Lupa circular que amplía la zona bajo el dedo, con una cruz en el punto exacto.
- * [mag] = píxeles de lupa por píxel de página ajustada. [sharp] es un render nítido
- * de la zona, centrado en su propio punto; mientras llega se usa la imagen base.
+ * [mag] = píxeles de lupa por píxel de página ajustada. [detail] es la zona nítida que ya
+ * se muestra en pantalla, ubicada en [detailRect] (píxeles de página).
  */
 @Composable
 fun Loupe(
     point: NPoint,
     base: ImageBitmap?,
-    sharp: Pair<NPoint, ImageBitmap>?,
+    detail: ImageBitmap?,
+    detailRect: Rect?,
     pageW: Float,
     pageH: Float,
     mag: Float,
@@ -184,21 +186,19 @@ fun Loupe(
         val cy = size.height / 2
         // Página → lupa: el punto queda en el centro.
         fun map(p: NPoint) = Offset(cx + (p.x - point.x) * pageW * mag, cy + (p.y - point.y) * pageH * mag)
-        if (sharp != null) {
-            val (sp, img) = sharp
-            val o = map(sp)
-            // El render cubre exactamente la lupa, aunque tenga menos píxeles si se limitó la escala.
-            drawImage(
-                img,
-                dstOffset = IntOffset((o.x - size.width / 2).roundToInt(), (o.y - size.height / 2).roundToInt()),
-                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-            )
-        } else if (base != null) {
-            withTransform({
-                translate(cx - point.x * pageW * mag, cy - point.y * pageH * mag)
-                scale(mag, mag, pivot = Offset.Zero)
-            }) {
-                drawImage(base, dstSize = IntSize(pageW.roundToInt(), pageH.roundToInt()))
+        // Misma imagen que se ve en pantalla (base + zona nítida), en coordenadas de página:
+        // lo que marca la retícula es exactamente donde queda el punto.
+        withTransform({
+            translate(cx - point.x * pageW * mag, cy - point.y * pageH * mag)
+            scale(mag, mag, pivot = Offset.Zero)
+        }) {
+            if (base != null) drawImage(base, dstSize = IntSize(pageW.roundToInt(), pageH.roundToInt()))
+            if (detail != null && detailRect != null) {
+                drawImage(
+                    detail,
+                    dstOffset = IntOffset(detailRect.left.roundToInt(), detailRect.top.roundToInt()),
+                    dstSize = IntSize(detailRect.width.roundToInt(), detailRect.height.roundToInt()),
+                )
             }
         }
         val line = 2.dp.toPx()

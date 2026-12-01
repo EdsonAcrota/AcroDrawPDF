@@ -7,6 +7,9 @@ import com.acrodraw.pdf.data.db.PinDao
 import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.data.db.ProjectDao
 import com.acrodraw.pdf.data.db.ProjectEntity
+import com.acrodraw.pdf.data.db.DEFAULT_SPECIALTIES
+import com.acrodraw.pdf.data.db.SpecialtyDao
+import com.acrodraw.pdf.data.db.SpecialtyEntity
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +29,7 @@ data class ProjectSummary(
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val projectDao: ProjectDao,
+    private val specialtyDao: SpecialtyDao,
     documentDao: DocumentDao,
     pinDao: PinDao,
 ) : ViewModel() {
@@ -54,6 +58,11 @@ class HomeViewModel @Inject constructor(
         val project = ProjectEntity(name = name.trim(), client = client.trim())
         viewModelScope.launch {
             projectDao.upsert(project)
+            specialtyDao.upsertAll(
+                DEFAULT_SPECIALTIES.mapIndexed { i, (n, color) ->
+                    SpecialtyEntity(projectId = project.id, name = n, colorArgb = color, sortOrder = i)
+                },
+            )
             onCreated(project.id)
         }
     }

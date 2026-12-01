@@ -43,10 +43,13 @@ class ViewerViewModel @Inject constructor(
         }
     }
 
-    suspend fun renderPage(index: Int, widthPx: Int): Bitmap? = renderer()?.renderPage(index, widthPx)
+    /** Página del archivo: un plano separado de un PDF de varias hojas empieza en [DocumentEntity.firstPage]. */
+    private fun filePage(index: Int) = (document.value?.firstPage ?: 0) + index
+
+    suspend fun renderPage(index: Int, widthPx: Int): Bitmap? = renderer()?.renderPage(filePage(index), widthPx)
 
     suspend fun renderRegion(index: Int, outW: Int, outH: Int, scale: Float, leftPt: Float, topPt: Float): Bitmap? =
-        renderer()?.renderRegion(index, outW, outH, scale, leftPt, topPt)
+        renderer()?.renderRegion(filePage(index), outW, outH, scale, leftPt, topPt)
 
     /** Crea un pin en la posición normalizada y devuelve su id. */
     fun addPin(pageIndex: Int, x: Float, y: Float, onCreated: (String) -> Unit) {

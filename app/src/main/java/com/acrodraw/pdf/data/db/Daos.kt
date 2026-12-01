@@ -53,8 +53,41 @@ interface DocumentDao {
     @Upsert
     suspend fun upsert(document: DocumentEntity)
 
+    @Upsert
+    suspend fun upsertAll(documents: List<DocumentEntity>)
+
+    @Query("UPDATE documents SET name = :name WHERE id = :id")
+    suspend fun rename(id: String, name: String)
+
+    @Query("UPDATE documents SET specialtyId = :specialtyId WHERE id = :id")
+    suspend fun setSpecialty(id: String, specialtyId: String?)
+
+    @Query("UPDATE documents SET specialtyId = NULL WHERE specialtyId = :specialtyId")
+    suspend fun clearSpecialty(specialtyId: String)
+
+    @Query("SELECT COUNT(*) FROM documents WHERE filePath = :filePath")
+    suspend fun countUsingFile(filePath: String): Int
+
     @Delete
     suspend fun delete(document: DocumentEntity)
+}
+
+@Dao
+interface SpecialtyDao {
+    @Query("SELECT * FROM specialties WHERE projectId = :projectId ORDER BY sortOrder, name")
+    fun observeByProject(projectId: String): Flow<List<SpecialtyEntity>>
+
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) + 1 FROM specialties WHERE projectId = :projectId")
+    suspend fun nextOrder(projectId: String): Int
+
+    @Upsert
+    suspend fun upsert(specialty: SpecialtyEntity)
+
+    @Upsert
+    suspend fun upsertAll(specialties: List<SpecialtyEntity>)
+
+    @Delete
+    suspend fun delete(specialty: SpecialtyEntity)
 }
 
 @Dao

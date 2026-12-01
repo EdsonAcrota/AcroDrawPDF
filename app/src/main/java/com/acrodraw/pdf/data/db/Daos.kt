@@ -62,8 +62,9 @@ interface DocumentDao {
     @Query("UPDATE documents SET specialtyId = :specialtyId WHERE id = :id")
     suspend fun setSpecialty(id: String, specialtyId: String?)
 
-    @Query("UPDATE documents SET specialtyId = NULL WHERE specialtyId = :specialtyId")
-    suspend fun clearSpecialty(specialtyId: String)
+    /** Pasa los planos de una carpeta a otra (null = sin carpeta). */
+    @Query("UPDATE documents SET specialtyId = :to WHERE specialtyId = :from")
+    suspend fun moveFolderContents(from: String, to: String?)
 
     @Query("SELECT COUNT(*) FROM documents WHERE filePath = :filePath")
     suspend fun countUsingFile(filePath: String): Int
@@ -79,6 +80,10 @@ interface SpecialtyDao {
 
     @Query("SELECT COALESCE(MAX(sortOrder), -1) + 1 FROM specialties WHERE projectId = :projectId")
     suspend fun nextOrder(projectId: String): Int
+
+    /** Sube las subcarpetas de una carpeta a otra (null = primer nivel). */
+    @Query("UPDATE specialties SET parentId = :to WHERE parentId = :from")
+    suspend fun reparentChildren(from: String, to: String?)
 
     @Upsert
     suspend fun upsert(specialty: SpecialtyEntity)

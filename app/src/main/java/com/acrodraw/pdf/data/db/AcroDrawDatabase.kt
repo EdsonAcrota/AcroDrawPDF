@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PageScaleEntity::class,
         MeasurementEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class AcroDrawDatabase : RoomDatabase() {
@@ -51,5 +51,13 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
                 arrayOf<Any>(name, color, i),
             )
         }
+    }
+}
+
+/** v2 → v3: subcarpetas dentro de cada especialidad. */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `specialties` ADD COLUMN `parentId` TEXT")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_specialties_parentId` ON `specialties` (`parentId`)")
     }
 }

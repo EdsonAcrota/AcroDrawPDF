@@ -25,6 +25,11 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -57,11 +62,23 @@ import com.acrodraw.pdf.ui.components.StatusCounts
 fun HomeScreen(onOpenProject: (String) -> Unit, viewModel: HomeViewModel = hiltViewModel()) {
     val projects by viewModel.projects.collectAsStateWithLifecycle()
     var creating by rememberSaveable { mutableStateOf(false) }
+    var listMode by rememberSaveable { mutableStateOf(false) }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
-        topBar = { LargeTopAppBar(title = { Text("Proyectos") }, scrollBehavior = scroll) },
+        topBar = {
+            LargeTopAppBar(
+                title = { Text("Proyectos") },
+                actions = {
+                    IconButton(onClick = { listMode = !listMode }) {
+                        if (listMode) Icon(Icons.Outlined.GridView, "Ver como vista previa")
+                        else Icon(Icons.AutoMirrored.Outlined.ViewList, "Ver como lista")
+                    }
+                },
+                scrollBehavior = scroll,
+            )
+        },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { creating = true },
@@ -81,13 +98,14 @@ fun HomeScreen(onOpenProject: (String) -> Unit, viewModel: HomeViewModel = hiltV
                 )
             }
             else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 300.dp),
+                columns = if (listMode) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 300.dp),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 8.dp, bottom = 96.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 items(list, key = { it.project.id }) { summary ->
-                    ProjectCard(summary, onClick = { onOpenProject(summary.project.id) })
+                    if (listMode) ProjectRow(summary, onClick = { onOpenProject(summary.project.id) })
+                    else ProjectCard(summary, onClick = { onOpenProject(summary.project.id) })
                 }
             }
         }
@@ -170,6 +188,27 @@ private fun ProjectCard(summary: ProjectSummary, onClick: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ProjectRow(summary: ProjectSummary, onClick: () -> Unit) {
+    OutlinedCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            DocumentThumbnail(summary.coverDocumentId, Modifier.size(width = 72.dp, height = 52.dp).clip(MaterialTheme.shapes.small))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(summary.project.name, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Text(
+                    listOf(summary.project.client, if (summary.documentCount == 1) "1 plano" else "${summary.documentCount} planos")
+                        .filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            StatusCounts(summary.statusCounts)
         }
     }
 }

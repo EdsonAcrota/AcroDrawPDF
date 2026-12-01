@@ -84,35 +84,47 @@ fun ConfirmDialog(title: String, message: String, confirm: String, onDismiss: ()
     )
 }
 
-/** Lista de especialidades con opción "Sin especialidad". */
+/** Árbol de carpetas como opciones (sangradas por nivel), más una opción sin carpeta. */
 @Composable
-private fun SpecialtyOptions(specialties: List<SpecialtyEntity>, selected: String?, onSelect: (String?) -> Unit) {
+private fun FolderOptions(
+    folders: List<Pair<SpecialtyEntity, Int>>,
+    selected: String?,
+    noneLabel: String,
+    onSelect: (String?) -> Unit,
+) {
     Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-        (specialties.map { it.id to it } + listOf(null to null)).forEach { (id, s) ->
+        (listOf(Triple<String?, SpecialtyEntity?, Int>(null, null, 0)) + folders.map { (f, d) -> Triple(f.id, f, d) }).forEach { (id, s, depth) ->
             Row(
                 Modifier
                     .fillMaxWidth()
                     .selectable(selected = selected == id, onClick = { onSelect(id) }, role = Role.RadioButton)
-                    .padding(vertical = 4.dp),
+                    .padding(start = (depth * 20).dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RadioButton(selected = selected == id, onClick = null)
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.size(10.dp).background(s?.let { Color(it.colorArgb) } ?: MaterialTheme.colorScheme.outline, CircleShape))
                 Spacer(Modifier.width(8.dp))
-                Text(s?.name ?: "Sin especialidad")
+                Text(s?.name ?: noneLabel)
             }
         }
     }
 }
 
 @Composable
-fun SpecialtyPickerDialog(specialties: List<SpecialtyEntity>, current: String?, onDismiss: () -> Unit, onPick: (String?) -> Unit) {
+fun FolderPickerDialog(
+    title: String,
+    folders: List<Pair<SpecialtyEntity, Int>>,
+    current: String?,
+    noneLabel: String,
+    onDismiss: () -> Unit,
+    onPick: (String?) -> Unit,
+) {
     var selected by remember { mutableStateOf(current) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Especialidad del plano") },
-        text = { SpecialtyOptions(specialties, selected) { selected = it } },
+        title = { Text(title) },
+        text = { FolderOptions(folders, selected, noneLabel) { selected = it } },
         confirmButton = { TextButton(onClick = { onPick(selected) }) { Text("Guardar") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )
@@ -120,18 +132,26 @@ fun SpecialtyPickerDialog(specialties: List<SpecialtyEntity>, current: String?, 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SpecialtyEditDialog(existing: SpecialtyEntity?, onDismiss: () -> Unit, onSave: (String, Long) -> Unit) {
+fun FolderEditDialog(existing: SpecialtyEntity?, parent: SpecialtyEntity?, onDismiss: () -> Unit, onSave: (String, Long) -> Unit) {
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
-    var color by remember { mutableLongStateOf(existing?.colorArgb ?: SPECIALTY_COLORS.last()) }
+    var color by remember { mutableLongStateOf(existing?.colorArgb ?: parent?.colorArgb ?: SPECIALTY_COLORS.last()) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "Nueva especialidad" else "Editar especialidad") },
+        title = {
+            Text(
+                when {
+                    existing != null -> "Editar carpeta"
+                    parent != null -> "Nueva carpeta en «${parent.name}»"
+                    else -> "Nueva especialidad"
+                },
+            )
+        },
         text = {
             Column {
                 OutlinedTextField(
                     name, { name = it },
                     label = { Text("Nombre") },
-                    placeholder = { Text("Ej. Instalaciones de gas") },
+                    placeholder = { Text(if (parent != null) "Ej. Bloque A" else "Ej. Instalaciones de gas") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     modifier = Modifier.fillMaxWidth(),
@@ -164,7 +184,7 @@ fun SpecialtyEditDialog(existing: SpecialtyEntity?, onDismiss: () -> Unit, onSav
 @Composable
 fun ImportDialog(
     prepared: PreparedImport,
-    specialties: List<SpecialtyEntity>,
+    folders: List<Pair<SpecialtyEntity, Int>>,
     initialSpecialty: String?,
     onDismiss: () -> Unit,
     onImport: (specialtyId: String?, split: Boolean) -> Unit,
@@ -206,8 +226,8 @@ fun ImportDialog(
                     }
                 }
                 Spacer(Modifier.height(16.dp))
-                Text("Especialidad", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                SpecialtyOptions(specialties, specialty) { specialty = it }
+                Text("Carpeta", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                FolderOptions(folders, specialty, "Sin especialidad") { specialty = it }
             }
         },
         confirmButton = { TextButton(onClick = { onImport(specialty, split) }) { Text("Importar") } },

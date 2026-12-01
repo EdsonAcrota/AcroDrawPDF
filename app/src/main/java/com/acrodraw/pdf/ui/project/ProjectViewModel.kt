@@ -28,13 +28,6 @@ import javax.inject.Inject
 
 data class DocumentSummary(val document: DocumentEntity, val statusCounts: Map<PinStatus, Int>)
 
-/** Carpeta de la pantalla del proyecto: una especialidad (o "Sin especialidad") con sus planos. */
-data class SpecialtyFolder(val specialty: SpecialtyEntity?, val documents: List<DocumentSummary>) {
-    val key get() = specialty?.id ?: NO_SPECIALTY
-}
-
-const val NO_SPECIALTY = "none"
-
 @HiltViewModel
 class ProjectViewModel @Inject constructor(
     savedState: SavedStateHandle,
@@ -51,8 +44,8 @@ class ProjectViewModel @Inject constructor(
 
     val specialties = specialtyDao.observeByProject(projectId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** null mientras carga. Las especialidades vacías también aparecen, para poder usarlas. */
-    val folders = combine(
+    /** Árbol de carpetas con sus planos; null mientras carga. Las carpetas vacías también aparecen. */
+    val tree = combine(
         documentDao.observeByProject(projectId),
         pinDao.observeCountsByDocument(projectId),
         specialtyDao.observeByProject(projectId),
@@ -61,10 +54,7 @@ class ProjectViewModel @Inject constructor(
         val summaries = docs
             .sortedBy { it.importedAt }
             .map { d -> DocumentSummary(d, byDoc[d.id].orEmpty().associate { it.status to it.n }) }
-        val known = specialties.map { it.id }.toSet()
-        val bySpecialty = summaries.groupBy { s -> s.document.specialtyId?.takeIf { it in known } }
-        specialties.map { SpecialtyFolder(it, bySpecialty[it.id].orEmpty()) } +
-            listOfNotNull(bySpecialty[null]?.let { SpecialtyFolder(null, it) })
+        buildFolderTree(specialties, summaries)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private val _busy = MutableStateFlow(false)
@@ -120,20 +110,33 @@ class ProjectViewModel @Inject constructor(
         }
     }
 
-    fun saveSpecialty(existing: SpecialtyEntity?, name: String, color: Long) {
+    /** Crea (con [parent] como carpeta madre) o edita una carpeta. */
+    fun saveFolder(existing: SpecialtyEntity?, parent: SpecialtyEntity?, name: String, color: Long) {
         if (name.isBlank()) return
         viewModelScope.launch {
             val s = existing?.copy(name = name.trim(), colorArgb = color)
-                ?: SpecialtyEntity(projectId = projectId, name = name.trim(), colorArgb = color, sortOrder = specialtyDao.nextOrder(projectId))
+                ?: SpecialtyEntity(
+                    projectId = projectId,
+                    name = name.trim(),
+                    colorArgb = color,
+                    sortOrder = specialtyDao.nextOrder(projectId),
+                    parentId = parent?.id,
+                )
             specialtyDao.upsert(s)
         }
     }
 
-    /** Los planos de la especialidad borrada pasan a "Sin especialidad"; no se borran. */
-    fun deleteSpecialty(specialty: SpecialtyEntity) {
+    fun moveFolder(folder: SpecialtyEntity, newParentId: String?) {
+        if (newParentId == folder.id) return
+        viewModelScope.launch { specialtyDao.upsert(folder.copy(parentId = newParentId)) }
+    }
+
+    /** Al borrar una carpeta, sus planos y subcarpetas suben a la carpeta madre; nada se pierde. */
+    fun deleteFolder(folder: SpecialtyEntity) {
         viewModelScope.launch {
-            documentDao.clearSpecialty(specialty.id)
-            specialtyDao.delete(specialty)
+            documentDao.moveFolderContents(folder.id, folder.parentId)
+            specialtyDao.reparentChildren(folder.id, folder.parentId)
+            specialtyDao.delete(folder)
         }
     }
 }

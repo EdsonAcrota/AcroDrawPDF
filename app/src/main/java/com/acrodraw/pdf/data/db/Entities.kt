@@ -21,11 +21,14 @@ data class ProjectEntity(
     val archived: Boolean = false,
 )
 
-/** Especialidad del plano (Arquitectura, Estructuras…). Agrupa los planos en carpetas. */
+/**
+ * Carpeta de planos. En el primer nivel son las especialidades (Arquitectura, Estructuras…);
+ * dentro pueden tener subcarpetas a cualquier profundidad (Bloque A, Bloque B…).
+ */
 @Entity(
     tableName = "specialties",
     foreignKeys = [ForeignKey(ProjectEntity::class, ["id"], ["projectId"], onDelete = ForeignKey.CASCADE)],
-    indices = [Index("projectId")],
+    indices = [Index("projectId"), Index("parentId")],
 )
 data class SpecialtyEntity(
     @PrimaryKey val id: String = newId(),
@@ -33,6 +36,8 @@ data class SpecialtyEntity(
     val name: String,
     val colorArgb: Long,
     val sortOrder: Int = 0,
+    /** Carpeta madre; null = especialidad de primer nivel. */
+    val parentId: String? = null,
 )
 
 /** Especialidades que se crean con cada proyecto nuevo (nombre y color). */

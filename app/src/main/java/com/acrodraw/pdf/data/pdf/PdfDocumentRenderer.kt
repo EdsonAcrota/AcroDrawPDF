@@ -24,7 +24,7 @@ class PdfDocumentRenderer(file: File, markerDir: File? = file.parentFile) : Clos
     private val safeFlag = markerDir?.let { File(it, ".render_region_seguro") }
     private val safeMode: Boolean = run {
         if (marker?.exists() == true) {
-            runCatching { safeFlag?.createNewFile(); marker.delete() }
+            runCatching { safeFlag?.createNewFile(); marker?.delete() }
         }
         safeFlag?.exists() == true
     }

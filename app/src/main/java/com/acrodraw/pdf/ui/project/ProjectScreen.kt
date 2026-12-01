@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.UnfoldLess
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.automirrored.outlined.ViewList
@@ -89,6 +90,8 @@ private sealed interface ProjectDialog {
 fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewModel: ProjectViewModel = hiltViewModel()) {
     val project by viewModel.project.collectAsStateWithLifecycle()
     val tree by viewModel.tree.collectAsStateWithLifecycle()
+    val fields by viewModel.fields.collectAsStateWithLifecycle()
+    var showFields by remember { mutableStateOf(false) }
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val pending by viewModel.pending.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -138,6 +141,9 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
                         }
                         IconButton(onClick = { dialog = ProjectDialog.EditFolder(null, null) }) {
                             Icon(Icons.Outlined.CreateNewFolder, "Nueva especialidad")
+                        }
+                        IconButton(onClick = { showFields = true }) {
+                            Icon(Icons.Outlined.Tune, "Campos adicionales")
                         }
                     },
                 )
@@ -201,6 +207,15 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
                 }
             }
         }
+    }
+
+    if (showFields) {
+        FieldsDialog(
+            fields = fields,
+            onSave = viewModel::saveField,
+            onDelete = viewModel::deleteField,
+            onDismiss = { showFields = false },
+        )
     }
 
     pending?.let { prepared ->

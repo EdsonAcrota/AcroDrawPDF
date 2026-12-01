@@ -29,6 +29,7 @@ abstract class AcroDrawDatabase : RoomDatabase() {
     abstract fun specialtyDao(): SpecialtyDao
     abstract fun pinDao(): PinDao
     abstract fun photoDao(): PhotoDao
+    abstract fun customFieldDao(): CustomFieldDao
 }
 
 /** v1 → v2: especialidades y hoja de origen del plano. Conserva los datos existentes. */

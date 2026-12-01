@@ -29,6 +29,8 @@ data class StatusCount(val ownerId: String, val status: PinStatus, val n: Int)
 
 data class DocCount(val projectId: String, val n: Int)
 
+data class OwnerCount(val ownerId: String, val n: Int)
+
 @Dao
 interface DocumentDao {
     @Query("SELECT * FROM documents WHERE projectId = :projectId ORDER BY importedAt DESC")
@@ -130,12 +132,55 @@ interface PinDao {
 
 @Dao
 interface PhotoDao {
-    @Query("SELECT * FROM photos WHERE pinId = :pinId ORDER BY sortOrder")
+    @Query("SELECT * FROM photos WHERE pinId = :pinId ORDER BY sortOrder, takenAt")
     fun observeByPin(pinId: String): Flow<List<PhotoEntity>>
+
+    @Query("SELECT * FROM photos WHERE pinId = :pinId")
+    suspend fun listByPin(pinId: String): List<PhotoEntity>
+
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) + 1 FROM photos WHERE pinId = :pinId")
+    suspend fun nextOrder(pinId: String): Int
+
+    /** Número de fotos por pin de un plano, para la lista de observaciones. */
+    @Query("SELECT ph.pinId AS ownerId, COUNT(*) AS n FROM photos ph JOIN pins p ON ph.pinId = p.id WHERE p.documentId = :documentId GROUP BY ph.pinId")
+    fun observeCountsByDocument(documentId: String): Flow<List<OwnerCount>>
 
     @Upsert
     suspend fun upsert(photo: PhotoEntity)
 
+    @Upsert
+    suspend fun upsertAll(photos: List<PhotoEntity>)
+
     @Delete
     suspend fun delete(photo: PhotoEntity)
+}
+
+@Dao
+interface CustomFieldDao {
+    @Query("SELECT * FROM custom_fields WHERE projectId = :projectId ORDER BY sortOrder, name")
+    fun observeByProject(projectId: String): Flow<List<CustomFieldEntity>>
+
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) + 1 FROM custom_fields WHERE projectId = :projectId")
+    suspend fun nextOrder(projectId: String): Int
+
+    @Upsert
+    suspend fun upsert(field: CustomFieldEntity)
+
+    @Delete
+    suspend fun delete(field: CustomFieldEntity)
+
+    @Query("SELECT * FROM custom_field_values WHERE pinId = :pinId")
+    fun observeValues(pinId: String): Flow<List<CustomFieldValueEntity>>
+
+    @Query("SELECT * FROM custom_field_values WHERE pinId = :pinId")
+    suspend fun listValues(pinId: String): List<CustomFieldValueEntity>
+
+    @Upsert
+    suspend fun upsertValue(value: CustomFieldValueEntity)
+
+    @Upsert
+    suspend fun upsertValues(values: List<CustomFieldValueEntity>)
+
+    @Query("DELETE FROM custom_field_values WHERE pinId = :pinId AND fieldId = :fieldId")
+    suspend fun clearValue(pinId: String, fieldId: String)
 }

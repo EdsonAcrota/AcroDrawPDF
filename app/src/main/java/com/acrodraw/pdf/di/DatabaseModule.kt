@@ -28,4 +28,5 @@ object DatabaseModule {
     @Provides fun specialtyDao(db: AcroDrawDatabase) = db.specialtyDao()
     @Provides fun pinDao(db: AcroDrawDatabase) = db.pinDao()
     @Provides fun photoDao(db: AcroDrawDatabase) = db.photoDao()
+    @Provides fun customFieldDao(db: AcroDrawDatabase) = db.customFieldDao()
 }

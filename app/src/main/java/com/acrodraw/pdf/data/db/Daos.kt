@@ -205,3 +205,46 @@ interface MeasureDao {
     @Delete
     suspend fun deleteMeasurement(measurement: MeasurementEntity)
 }
+
+/** Lecturas de una sola vez para exportar un proyecto completo. */
+@Dao
+interface ExportDao {
+    @Query("SELECT * FROM projects WHERE id = :projectId")
+    suspend fun project(projectId: String): ProjectEntity?
+
+    @Query("SELECT * FROM specialties WHERE projectId = :projectId ORDER BY sortOrder, name")
+    suspend fun specialties(projectId: String): List<SpecialtyEntity>
+
+    @Query("SELECT * FROM documents WHERE projectId = :projectId ORDER BY name COLLATE NOCASE")
+    suspend fun documents(projectId: String): List<DocumentEntity>
+
+    @Query("SELECT pages.* FROM pages JOIN documents ON documents.id = pages.documentId WHERE documents.projectId = :projectId")
+    suspend fun pages(projectId: String): List<PageEntity>
+
+    @Query("SELECT pins.* FROM pins JOIN documents ON documents.id = pins.documentId WHERE documents.projectId = :projectId ORDER BY pins.number")
+    suspend fun pins(projectId: String): List<PinEntity>
+
+    @Query(
+        "SELECT photos.* FROM photos JOIN pins ON pins.id = photos.pinId JOIN documents ON documents.id = pins.documentId " +
+            "WHERE documents.projectId = :projectId ORDER BY photos.sortOrder, photos.takenAt",
+    )
+    suspend fun photos(projectId: String): List<PhotoEntity>
+
+    @Query("SELECT * FROM custom_fields WHERE projectId = :projectId ORDER BY sortOrder")
+    suspend fun fields(projectId: String): List<CustomFieldEntity>
+
+    @Query(
+        "SELECT custom_field_values.* FROM custom_field_values JOIN pins ON pins.id = custom_field_values.pinId " +
+            "JOIN documents ON documents.id = pins.documentId WHERE documents.projectId = :projectId",
+    )
+    suspend fun values(projectId: String): List<CustomFieldValueEntity>
+
+    @Query("SELECT page_scales.* FROM page_scales JOIN documents ON documents.id = page_scales.documentId WHERE documents.projectId = :projectId")
+    suspend fun scales(projectId: String): List<PageScaleEntity>
+
+    @Query(
+        "SELECT measurements.* FROM measurements JOIN documents ON documents.id = measurements.documentId " +
+            "WHERE documents.projectId = :projectId ORDER BY measurements.createdAt",
+    )
+    suspend fun measurements(projectId: String): List<MeasurementEntity>
+}

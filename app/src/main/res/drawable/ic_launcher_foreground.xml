@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Hoja del plano -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M34,28h30l10,10v42a2,2 0,0 1,-2 2H34a2,2 0,0 1,-2 -2V30a2,2 0,0 1,2 -2z" />
+    <path
+        android:fillColor="#FFC9D6EA"
+        android:pathData="M64,28v8a2,2 0,0 0,2 2h8z" />
+    <!-- Líneas del plano -->
+    <path
+        android:strokeColor="#FF9FB3D1"
+        android:strokeWidth="2"
+        android:pathData="M38,48h28M38,56h20M38,64h28M38,72h14" />
+    <!-- Pin -->
+    <path
+        android:fillColor="#FFF2994A"
+        android:pathData="M62,50c-6.6,0 -12,5.2 -12,11.7 0,8.6 12,20.3 12,20.3s12,-11.7 12,-20.3C74,55.2 68.6,50 62,50z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M62,61.5m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
+</vector>

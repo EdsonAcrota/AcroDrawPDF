@@ -1,0 +1,25 @@
+package com.acrodraw.pdf.di
+
+import android.content.Context
+import androidx.room.Room
+import com.acrodraw.pdf.data.db.AcroDrawDatabase
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object DatabaseModule {
+    @Provides
+    @Singleton
+    fun database(@ApplicationContext context: Context): AcroDrawDatabase =
+        Room.databaseBuilder(context, AcroDrawDatabase::class.java, "acrodraw.db").build()
+
+    @Provides fun projectDao(db: AcroDrawDatabase) = db.projectDao()
+    @Provides fun documentDao(db: AcroDrawDatabase) = db.documentDao()
+    @Provides fun pinDao(db: AcroDrawDatabase) = db.pinDao()
+    @Provides fun photoDao(db: AcroDrawDatabase) = db.photoDao()
+}

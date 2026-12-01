@@ -78,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -380,12 +381,13 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                                         val zoomMotion = abs(1 - accZoom) * event.calculateCentroidSize(useCurrent = false)
                                         pastSlop = zoomMotion > slop || accPan.getDistance() > slop
                                     }
-                                    if (pastSlop) {
+                                    val centroid = event.calculateCentroid(useCurrent = false)
+                                    if (pastSlop && centroid.isSpecified) {
                                         val (_, o) = fitPage(IntSize(size.width, size.height), aspect)
                                         val old = zoom
                                         val new = (old * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
                                         // Mantiene fijo el punto del plano que está bajo los dedos.
-                                        val c = event.calculateCentroid(useCurrent = false) - o
+                                        val c = centroid - o
                                         pan = (pan - c) * (new / old) + c + panChange
                                         zoom = new
                                         event.changes.forEach { if (it.positionChanged()) it.consume() }

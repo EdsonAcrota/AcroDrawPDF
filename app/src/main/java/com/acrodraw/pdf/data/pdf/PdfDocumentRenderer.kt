@@ -47,11 +47,19 @@ class PdfDocumentRenderer(file: File) : Closeable {
      */
     suspend fun renderRegion(index: Int, outW: Int, outH: Int, scale: Float, leftPt: Float, topPt: Float): Bitmap? =
         withPage(index) { page ->
-            val bitmap = Bitmap.createBitmap(outW.coerceAtLeast(1), outH.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            // Con zoom muy alto la página "virtual" mide decenas de miles de píxeles y el
+            // motor de PDF del sistema puede cerrarse. Se limita la escala y la región sale
+            // con menos píxeles; quien la dibuja la estira al tamaño pedido.
+            val maxScale = MAX_PAGE_PX / maxOf(page.width, page.height).coerceAtLeast(1)
+            val s = minOf(scale, maxScale)
+            val f = s / scale
+            val w = (outW * f).toInt().coerceIn(1, MAX_BITMAP_SIDE)
+            val h = (outH * f).toInt().coerceIn(1, MAX_BITMAP_SIDE)
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(Color.WHITE)
             val matrix = Matrix().apply {
-                postScale(scale, scale)
-                postTranslate(-leftPt * scale, -topPt * scale)
+                postScale(s, s)
+                postTranslate(-leftPt * s, -topPt * s)
             }
             page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             bitmap
@@ -59,7 +67,15 @@ class PdfDocumentRenderer(file: File) : Closeable {
 
     private suspend fun <T> withPage(index: Int = 0, block: (PdfRenderer.Page) -> T): T? = mutex.withLock {
         if (closed || index !in 0 until renderer.pageCount) return@withLock null
-        withContext(Dispatchers.IO) { renderer.openPage(index).use(block) }
+        withContext(Dispatchers.IO) {
+            try {
+                renderer.openPage(index).use(block)
+            } catch (e: OutOfMemoryError) {
+                null
+            } catch (e: RuntimeException) {
+                null
+            }
+        }
     }
 
     override fun close() {
@@ -74,3 +90,9 @@ class PdfDocumentRenderer(file: File) : Closeable {
         }
     }
 }
+
+/** Lado máximo de la página completa a la escala de render (px). */
+private const val MAX_PAGE_PX = 12_000f
+
+/** Lado máximo de un bitmap de región (px). */
+private const val MAX_BITMAP_SIDE = 4_096

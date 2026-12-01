@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -186,7 +187,12 @@ fun Loupe(
         if (sharp != null) {
             val (sp, img) = sharp
             val o = map(sp)
-            drawImage(img, topLeft = Offset(o.x - img.width / 2f, o.y - img.height / 2f))
+            // El render cubre exactamente la lupa, aunque tenga menos píxeles si se limitó la escala.
+            drawImage(
+                img,
+                dstOffset = IntOffset((o.x - size.width / 2).roundToInt(), (o.y - size.height / 2).roundToInt()),
+                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+            )
         } else if (base != null) {
             withTransform({
                 translate(cx - point.x * pageW * mag, cy - point.y * pageH * mag)

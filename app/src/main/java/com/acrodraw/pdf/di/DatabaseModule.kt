@@ -30,4 +30,5 @@ object DatabaseModule {
     @Provides fun photoDao(db: AcroDrawDatabase) = db.photoDao()
     @Provides fun customFieldDao(db: AcroDrawDatabase) = db.customFieldDao()
     @Provides fun measureDao(db: AcroDrawDatabase) = db.measureDao()
+    @Provides fun exportDao(db: AcroDrawDatabase) = db.exportDao()
 }

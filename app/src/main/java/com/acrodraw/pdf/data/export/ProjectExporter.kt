@@ -1,0 +1,905 @@
+package com.acrodraw.pdf.data.export
+
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import com.acrodraw.pdf.data.db.CustomFieldEntity
+import com.acrodraw.pdf.data.db.DocumentEntity
+import com.acrodraw.pdf.data.db.ExportDao
+import com.acrodraw.pdf.data.db.FieldType
+import com.acrodraw.pdf.data.db.MeasurementEntity
+import com.acrodraw.pdf.data.db.MeasurementType
+import com.acrodraw.pdf.data.db.PageEntity
+import com.acrodraw.pdf.data.db.PageScaleEntity
+import com.acrodraw.pdf.data.db.PhotoEntity
+import com.acrodraw.pdf.data.db.PinEntity
+import com.acrodraw.pdf.data.db.PinStatus
+import com.acrodraw.pdf.data.db.ProjectEntity
+import com.acrodraw.pdf.data.db.SpecialtyEntity
+import com.acrodraw.pdf.data.measure.MeasureMath
+import com.acrodraw.pdf.data.pdf.PdfDocumentRenderer
+import com.acrodraw.pdf.ui.theme.label
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Base64
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.roundToInt
+
+enum class ExportKind(val label: String) { PDF("Informe PDF"), HTML("Informe HTML"), EXCEL("Excel"), ZIP("Paquete ZIP") }
+
+/** Todo lo de un proyecto, leído de una vez y ordenado como el árbol de carpetas. */
+class ExportData(
+    val project: ProjectEntity,
+    val folders: Map<String, SpecialtyEntity>,
+    val documents: List<DocumentEntity>,
+    val pages: Map<Pair<String, Int>, PageEntity>,
+    val pins: Map<String, List<PinEntity>>,
+    val photos: Map<String, List<PhotoEntity>>,
+    val fields: List<CustomFieldEntity>,
+    val values: Map<String, Map<String, String>>,
+    val scales: Map<Pair<String, Int>, PageScaleEntity>,
+    val measurements: Map<String, List<MeasurementEntity>>,
+) {
+    fun folderPath(doc: DocumentEntity): String {
+        val names = mutableListOf<String>()
+        var id = doc.specialtyId
+        var guard = 0
+        while (id != null && guard++ < 50) {
+            val f = folders[id] ?: break
+            names.add(0, f.name)
+            id = f.parentId
+        }
+        return names.joinToString(" › ").ifEmpty { "Sin especialidad" }
+    }
+
+    val pinCount get() = pins.values.sumOf { it.size }
+    val measurementCount get() = measurements.values.sumOf { it.size }
+}
+
+/**
+ * Genera el informe PDF, el Excel y el ZIP de un proyecto. Pensado para teléfonos con poca
+ * memoria: el PDF se escribe por partes al archivo, las fotos se reducen una a una y en el
+ * ZIP se copian sin decodificar.
+ */
+@Singleton
+class ProjectExporter @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val dao: ExportDao,
+) {
+    private val lowRam: Boolean by lazy {
+        val am = context.getSystemService(ActivityManager::class.java)
+        am == null || am.isLowRamDevice || am.memoryClass <= 256
+    }
+
+    suspend fun export(projectId: String, kind: ExportKind, progress: (String) -> Unit): File = withContext(Dispatchers.IO) {
+        val data = load(projectId)
+        val dir = File(context.cacheDir, "exports").apply { deleteRecursively(); mkdirs() }
+        val base = "${safeName(data.project.name)}_${LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE)}"
+        when (kind) {
+            ExportKind.PDF -> File(dir, "$base.pdf").also { writePdf(data, it, progress) }
+            ExportKind.HTML -> File(dir, "$base.html").also { file ->
+                withAssets(data, dir, planImages = true, progress) { assets -> writeHtml(data, assets, file, progress) }
+            }
+            ExportKind.EXCEL -> File(dir, "$base.xlsx").also { file ->
+                withAssets(data, dir, planImages = false, progress) { assets -> progress("Armando Excel…"); writeExcel(data, assets, file) }
+            }
+            ExportKind.ZIP -> File(dir, "$base.zip").also { zipFile ->
+                val pdf = File(dir, "informe.pdf").also { writePdf(data, it, progress) }
+                val html = File(dir, "informe.html")
+                val xlsx = File(dir, "observaciones.xlsx")
+                withAssets(data, dir, planImages = true, progress) { assets ->
+                    writeHtml(data, assets, html, progress)
+                    progress("Armando Excel…")
+                    writeExcel(data, assets, xlsx)
+                }
+                ZipOutputStream(zipFile.outputStream().buffered()).use { zip ->
+                    fun copy(name: String, file: File) {
+                        if (!file.exists()) return
+                        zip.putNextEntry(ZipEntry(name))
+                        file.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                    copy("$base/informe.pdf", pdf)
+                    copy("$base/informe.html", html)
+                    copy("$base/observaciones.xlsx", xlsx)
+                    var n = 0
+                    val total = data.photos.values.sumOf { it.size }
+                    data.documents.forEach { doc ->
+                        data.pins[doc.id].orEmpty().forEach { pin ->
+                            data.photos[pin.id].orEmpty().forEachIndexed { k, photo ->
+                                progress("Copiando fotos ${++n} de $total…")
+                                copy("$base/${photoZipName(doc, pin, k)}", File(photo.filePath))
+                            }
+                        }
+                    }
+                }
+                pdf.delete()
+                html.delete()
+                xlsx.delete()
+            }
+        }
+    }
+
+    /** Imágenes intermedias en disco: plano de cada página y recorte de cada pin con su marca. */
+    private class Assets(val plans: Map<Pair<String, Int>, File>, val crops: Map<String, File>)
+
+    private suspend fun <T> withAssets(data: ExportData, dir: File, planImages: Boolean, progress: (String) -> Unit, block: suspend (Assets) -> T): T {
+        val tmp = File(dir, "tmp").apply { mkdirs() }
+        try {
+            val plans = mutableMapOf<Pair<String, Int>, File>()
+            val crops = mutableMapOf<String, File>()
+            val docs = data.documents.filter { d -> data.pins[d.id].orEmpty().isNotEmpty() || data.measurements[d.id].orEmpty().isNotEmpty() }
+            docs.forEachIndexed { i, doc ->
+                progress("Preparando plano ${i + 1} de ${docs.size}: ${doc.name}")
+                val pins = data.pins[doc.id].orEmpty()
+                val indices = (pins.map { it.pageIndex } + data.measurements[doc.id].orEmpty().map { it.pageIndex }).distinct()
+                val renderer = runCatching { PdfDocumentRenderer(File(doc.filePath)) }.getOrNull() ?: return@forEachIndexed
+                try {
+                    for (pageIndex in indices) {
+                        val page = data.pages[doc.id to pageIndex] ?: continue
+                        val px = if (planImages) (if (lowRam) 1800 else 2400) else 1400
+                        val plan = runCatching { renderer.renderPage(doc.firstPage + page.pageIndex, px) }.getOrNull() ?: continue
+                        try {
+                            if (planImages) {
+                                plans[doc.id to pageIndex] = File(tmp, "plano_${plans.size}.jpg").also { it.writeBytes(jpeg(plan, 80)) }
+                            }
+                            for (pin in pins.filter { it.pageIndex == pageIndex }) {
+                                markedCrop(plan, pin)?.let { bytes -> crops[pin.id] = File(tmp, "ubic_${pin.id}.jpg").also { it.writeBytes(bytes) } }
+                            }
+                        } finally {
+                            plan.recycle()
+                        }
+                    }
+                } finally {
+                    renderer.close()
+                }
+            }
+            return block(Assets(plans, crops))
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    /** Recorte alrededor del pin (25 % del ancho del plano) con la marca numerada dibujada. */
+    private fun markedCrop(plan: Bitmap, pin: PinEntity): ByteArray? = runCatching {
+        val cw = (plan.width * 0.28f).roundToInt().coerceIn(120, plan.width)
+        val ch = (cw * 0.67f).roundToInt().coerceAtMost(plan.height)
+        val px = (pin.x * plan.width).roundToInt()
+        val py = (pin.y * plan.height).roundToInt()
+        val x = (px - cw / 2).coerceIn(0, plan.width - cw)
+        val y = (py - ch / 2).coerceIn(0, plan.height - ch)
+        val out = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(out)
+        canvas.drawBitmap(plan, -x.toFloat(), -y.toFloat(), null)
+        val r = cw * 0.045f
+        val cx = (px - x).toFloat()
+        val cy = (py - y).toFloat()
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        paint.color = android.graphics.Color.WHITE
+        canvas.drawCircle(cx, cy, r * 1.18f, paint)
+        paint.color = statusColor(pin.status)
+        canvas.drawCircle(cx, cy, r, paint)
+        paint.color = android.graphics.Color.WHITE
+        paint.textAlign = android.graphics.Paint.Align.CENTER
+        paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        paint.textSize = r * (if (pin.number > 99) 0.85f else 1.1f)
+        canvas.drawText(pin.number.toString(), cx, cy + paint.textSize * 0.36f, paint)
+        try { jpeg(out, 85) } finally { out.recycle() }
+    }.getOrNull()
+
+    private suspend fun load(projectId: String): ExportData {
+        val project = checkNotNull(dao.project(projectId)) { "Proyecto no encontrado" }
+        val folders = dao.specialties(projectId)
+        val byId = folders.associateBy { it.id }
+        // Orden del árbol: por cada nivel, orden de la carpeta y nombre; sin carpeta al final.
+        fun key(doc: DocumentEntity): List<String> {
+            val chain = mutableListOf<SpecialtyEntity>()
+            var id = doc.specialtyId
+            var guard = 0
+            while (id != null && guard++ < 50) {
+                val f = byId[id] ?: break
+                chain.add(0, f)
+                id = f.parentId
+            }
+            if (chain.isEmpty()) return listOf("~")
+            return chain.map { "%06d|%s".format(it.sortOrder, it.name.lowercase()) }
+        }
+        val docs = dao.documents(projectId).sortedWith(
+            compareBy<DocumentEntity>({ key(it).joinToString("\u0001") }, { it.name.lowercase() }),
+        )
+        return ExportData(
+            project = project,
+            folders = byId,
+            documents = docs,
+            pages = dao.pages(projectId).associateBy { it.documentId to it.pageIndex },
+            pins = dao.pins(projectId).groupBy { it.documentId },
+            photos = dao.photos(projectId).groupBy { it.pinId },
+            fields = dao.fields(projectId),
+            values = dao.values(projectId).groupBy { it.pinId }.mapValues { (_, v) -> v.associate { it.fieldId to it.value } },
+            scales = dao.scales(projectId).associateBy { it.documentId to it.pageIndex },
+            measurements = dao.measurements(projectId).groupBy { it.documentId },
+        )
+    }
+
+    // ---------------------------------------------------------------- PDF
+
+    private suspend fun writePdf(data: ExportData, file: File, progress: (String) -> Unit) {
+        file.outputStream().buffered(64 * 1024).use { os ->
+            val pdf = PdfWriter(os)
+            val footer = data.project.name
+            val flow = Flow(pdf, footer)
+            cover(pdf, data, footer)
+            val withContent = data.documents.filter { d -> data.pins[d.id].orEmpty().isNotEmpty() || data.measurements[d.id].orEmpty().isNotEmpty() }
+            withContent.forEachIndexed { i, doc ->
+                progress("Plano ${i + 1} de ${withContent.size}: ${doc.name}")
+                val pins = data.pins[doc.id].orEmpty()
+                val measures = data.measurements[doc.id].orEmpty()
+                val pageIndices = (pins.map { it.pageIndex } + measures.map { it.pageIndex }).distinct().sorted()
+                val renderer = runCatching { PdfDocumentRenderer(File(doc.filePath)) }.getOrNull()
+                try {
+                    for (pageIndex in pageIndices) {
+                        val page = data.pages[doc.id to pageIndex] ?: continue
+                        val pagePins = pins.filter { it.pageIndex == pageIndex }.sortedBy { it.number }
+                        val pageMeasures = measures.filter { it.pageIndex == pageIndex }
+                        flow.finish()
+                        val bitmap = planBitmap(renderer, doc, page)
+                        try {
+                            planPage(pdf, data, doc, page, bitmap, pagePins, pageMeasures, footer)
+                            for (pin in pagePins) pinBlock(flow, data, doc, page, pin, bitmap)
+                        } finally {
+                            bitmap?.recycle()
+                        }
+                    }
+                } finally {
+                    renderer?.close()
+                }
+            }
+            measurementTable(flow, data)
+            flow.finish()
+            if (pdf.pageCount == 0) cover(pdf, data, footer)
+            pdf.close("Informe · ${data.project.name}")
+        }
+    }
+
+    private val pageW = 595f
+    private val pageH = 842f
+    private val margin = 36f
+    private val ink = 0xFF1B1F27.toInt()
+    private val muted = 0xFF5F6673.toInt()
+    private val brand = 0xFF1F4E8C.toInt()
+    private val measureColor = 0xFFE07A1F.toInt()
+    private val rule = 0xFFD5D9E0.toInt()
+
+    private fun statusColor(s: PinStatus): Int = when (s) {
+        PinStatus.OPEN -> 0xFFD93F3F
+        PinStatus.IN_PROGRESS -> 0xFFE59A1A
+        PinStatus.RESOLVED -> 0xFF2E9D5B
+        PinStatus.DISMISSED -> 0xFF7A808C
+    }.toInt()
+
+    private fun drawFooter(p: PdfWriter.Page, footer: String, number: Int) {
+        p.line(margin, p.height - 26f, p.width - margin, p.height - 26f, rule)
+        p.text(margin, p.height - 14f, 7.5f, "$footer · Informe de observaciones", muted)
+        val label = "Página $number"
+        p.text(p.width - margin - TextMetrics.width(label, 7.5f), p.height - 14f, 7.5f, label, muted)
+    }
+
+    private fun cover(pdf: PdfWriter, data: ExportData, footer: String) = pdf.page(pageW, pageH) {
+        fillRect(0f, 0f, width, 210f, brand)
+        text(margin, 80f, 11f, "INFORME DE OBSERVACIONES", 0xFFBFD3F0.toInt(), bold = true)
+        var y = 118f
+        TextMetrics.wrap(data.project.name, 26f, width - 2 * margin, bold = true).take(2).forEach {
+            text(margin, y, 26f, it, 0xFFFFFFFF.toInt(), bold = true); y += 30f
+        }
+        if (data.project.client.isNotBlank()) text(margin, 190f, 11f, data.project.client, 0xFFDDE7F5.toInt())
+
+        y = 250f
+        text(margin, y, 9f, "Fecha de emisión: ${LocalDate.now().format(DATE)}", muted)
+        y += 14f
+        if (data.project.description.isNotBlank()) {
+            TextMetrics.wrap(data.project.description, 10f, width - 2 * margin).take(6).forEach { text(margin, y, 10f, it, ink); y += 13f }
+        }
+        y += 18f
+        text(margin, y, 12f, "Resumen", ink, bold = true)
+        y += 12f
+        val all = data.pins.values.flatten()
+        val stats = listOf(
+            "Planos" to data.documents.size.toString(),
+            "Observaciones" to all.size.toString(),
+            "Mediciones" to data.measurementCount.toString(),
+            "Fotos" to data.photos.values.sumOf { it.size }.toString(),
+        )
+        val boxW = (width - 2 * margin - 3 * 10f) / 4
+        stats.forEachIndexed { i, (label, value) ->
+            val x = margin + i * (boxW + 10f)
+            fillRect(x, y, boxW, 56f, 0xFFF1F4F8.toInt())
+            text(x + 10f, y + 28f, 20f, value, brand, bold = true)
+            text(x + 10f, y + 46f, 8.5f, label, muted)
+        }
+        y += 76f
+        PinStatus.entries.forEach { s ->
+            val n = all.count { it.status == s }
+            circle(margin + 5f, y - 3f, 4f, statusColor(s))
+            text(margin + 16f, y, 10f, "${s.label()}: $n", ink)
+            y += 16f
+        }
+
+        y += 16f
+        text(margin, y, 12f, "Planos", ink, bold = true)
+        y += 8f
+        line(margin, y, width - margin, y, rule)
+        y += 14f
+        for (doc in data.documents) {
+            if (y > height - 60f) break
+            val pins = data.pins[doc.id].orEmpty()
+            val open = pins.count { it.status == PinStatus.OPEN || it.status == PinStatus.IN_PROGRESS }
+            text(margin, y, 9.5f, ellipsize(doc.name, 9.5f, 250f), ink, bold = true)
+            text(margin + 260f, y, 8.5f, ellipsize(data.folderPath(doc), 8.5f, 140f), muted)
+            val right = "${pins.size} obs. · $open pendientes · ${data.measurements[doc.id].orEmpty().size} med."
+            text(width - margin - TextMetrics.width(right, 8.5f), y, 8.5f, right, muted)
+            y += 15f
+        }
+        drawFooter(this, footer, 1)
+    }
+
+    private suspend fun planBitmap(renderer: PdfDocumentRenderer?, doc: DocumentEntity, page: PageEntity): Bitmap? {
+        renderer ?: return null
+        val landscape = page.widthPt >= page.heightPt
+        val boxW = (if (landscape) pageH else pageW) - 2 * margin
+        val maxPx = if (lowRam) 1800 else 2600
+        val px = (boxW * 2.5f).roundToInt().coerceAtMost(maxPx)
+        return runCatching { renderer.renderPage(doc.firstPage + page.pageIndex, px) }.getOrNull()
+    }
+
+    private fun planPage(
+        pdf: PdfWriter,
+        data: ExportData,
+        doc: DocumentEntity,
+        page: PageEntity,
+        bitmap: Bitmap?,
+        pins: List<PinEntity>,
+        measures: List<MeasurementEntity>,
+        footer: String,
+    ) {
+        val landscape = page.widthPt >= page.heightPt
+        val w = if (landscape) pageH else pageW
+        val h = if (landscape) pageW else pageH
+        val image = bitmap?.let { pdf.addJpeg(jpeg(it, 82), it.width, it.height) }
+        pdf.page(w, h) {
+            val title = if (doc.pageCount > 1) "${doc.name} · Hoja ${page.pageIndex + 1}" else doc.name
+            text(margin, margin + 6f, 13f, ellipsize(title, 13f, w - 2 * margin, true), ink, bold = true)
+            val scale = data.scales[doc.id to page.pageIndex]
+            val sub = buildList {
+                add(data.folderPath(doc))
+                if (doc.revision.isNotBlank()) add("Rev. ${doc.revision}")
+                scale?.let { add("Escala " + it.ratioLabel.ifBlank { "1:" + MeasureMath.ratioOf(it.metersPerPoint).roundToInt() }) }
+                add("${pins.size} observaciones")
+                if (measures.isNotEmpty()) add("${measures.size} mediciones")
+            }.joinToString(" · ")
+            text(margin, margin + 20f, 8.5f, ellipsize(sub, 8.5f, w - 2 * margin), muted)
+
+            val top = margin + 30f
+            val boxW = w - 2 * margin
+            val boxH = h - top - 48f
+            val aspect = page.widthPt / page.heightPt
+            val iw = minOf(boxW, boxH * aspect)
+            val ih = iw / aspect
+            val ix = margin + (boxW - iw) / 2
+            val iy = top + (boxH - ih) / 2
+            if (image != null) image(image, ix, iy, iw, ih) else fillRect(ix, iy, iw, ih, 0xFFF4F4F4.toInt())
+            strokeRect(ix, iy, iw, ih, rule)
+
+            measures.forEach { m -> drawMeasurement(this, m, ix, iy, iw, ih) }
+            pins.forEach { pin -> marker(this, pin, ix + pin.x * iw, iy + pin.y * ih) }
+
+            // Leyenda de estados
+            var lx = margin
+            val ly = h - 34f
+            PinStatus.entries.forEach { s ->
+                circle(lx + 4f, ly - 3f, 3.5f, statusColor(s))
+                text(lx + 11f, ly, 7.5f, s.label(), muted)
+                lx += 16f + TextMetrics.width(s.label(), 7.5f)
+            }
+            drawFooter(this, footer, pdf.pageCount + 1)
+        }
+    }
+
+    private fun marker(p: PdfWriter.Page, pin: PinEntity, x: Float, y: Float, r: Float = 7f) {
+        p.circle(x, y, r, statusColor(pin.status), stroke = 0xFFFFFFFF.toInt(), lineWidth = 1.2f)
+        val size = if (pin.number > 99) r * 0.85f else r * 1.05f
+        p.textCentered(x, y + size * 0.36f, size, pin.number.toString(), 0xFFFFFFFF.toInt(), bold = true)
+    }
+
+    private fun drawMeasurement(p: PdfWriter.Page, m: MeasurementEntity, ix: Float, iy: Float, iw: Float, ih: Float) {
+        val pts = MeasureMath.decode(m.points).map { (ix + it.x * iw) to (iy + it.y * ih) }
+        if (pts.isEmpty()) return
+        val closed = m.type == MeasurementType.AREA
+        p.path(pts, measureColor, 1.1f, closed, fillAlpha = closed)
+        val anchor = when (m.type) {
+            MeasurementType.AREA -> pts.map { it.first }.average().toFloat() to pts.map { it.second }.average().toFloat()
+            MeasurementType.DISTANCE -> ((pts.first().first + pts.last().first) / 2) to ((pts.first().second + pts.last().second) / 2)
+            MeasurementType.POLYLINE -> pts.last()
+        }
+        val label = if (m.label.isBlank()) display(m) else "${m.label}: ${display(m)}"
+        val tw = TextMetrics.width(label, 6.5f, true)
+        p.fillRect(anchor.first - tw / 2 - 3f, anchor.second - 6f, tw + 6f, 10f, measureColor)
+        p.text(anchor.first - tw / 2, anchor.second + 1.5f, 6.5f, label, 0xFFFFFFFF.toInt(), bold = true)
+    }
+
+    private fun display(m: MeasurementEntity) =
+        if (m.type == MeasurementType.AREA) MeasureMath.formatArea(m.value) else MeasureMath.formatLength(m.value)
+
+    /** Páginas verticales que se llenan de arriba abajo y saltan cuando no cabe un bloque. */
+    private inner class Flow(val pdf: PdfWriter, val footer: String) {
+        var page: PdfWriter.Page? = null
+        var y = 0f
+        val bottom get() = pageH - 40f
+
+        fun ensure(h: Float): PdfWriter.Page {
+            val p = page
+            if (p == null || y + h > bottom) {
+                finish()
+                return pdf.startPage(pageW, pageH).also { page = it; y = margin }
+            }
+            return p
+        }
+
+        fun finish() {
+            page?.let { drawFooter(it, footer, pdf.pageCount + 1); pdf.finishPage(it) }
+            page = null
+        }
+    }
+
+    /** Texto de la ficha: metadatos, nota y campos adicionales. */
+    private fun pinMeta(doc: DocumentEntity, page: PageEntity, pin: PinEntity) = buildList {
+        add(if (doc.pageCount > 1) "${doc.name} · Hoja ${page.pageIndex + 1}" else doc.name)
+        add("Prioridad ${pin.priority.label().lowercase()}")
+        if (pin.assignee.isNotBlank()) add("Responsable: ${pin.assignee}")
+        pin.dueDate?.let { add("Vence: ${dateOf(it)}") }
+        add("Creado: ${dateOf(pin.createdAt)}")
+    }.joinToString(" · ")
+
+    private fun pinFields(data: ExportData, pin: PinEntity) = data.fields.mapNotNull { f ->
+        val v = data.values[pin.id]?.get(f.id)?.let { fieldValue(f, it) }
+        if (v.isNullOrBlank()) null else f.name to v
+    }
+
+    /**
+     * Ficha de una observación: encabezado, nota y campos a todo el ancho; debajo, el recorte
+     * del plano con el pin a la izquierda y las fotos a la derecha, una debajo de otra.
+     */
+    private fun pinBlock(flow: Flow, data: ExportData, doc: DocumentEntity, page: PageEntity, pin: PinEntity, plan: Bitmap?) {
+        val contentW = pageW - 2 * margin
+        val title = pin.title.ifBlank { "Observación ${pin.number}" }
+        val metaLines = TextMetrics.wrap(pinMeta(doc, page, pin), 8f, contentW)
+        val noteLines = if (pin.note.isBlank()) emptyList() else TextMetrics.wrap(pin.note, 9.5f, contentW).take(45)
+        val fieldLines = pinFields(data, pin).flatMap { (k, v) -> TextMetrics.wrap("$k: $v", 9f, contentW) }
+        val headH = 22f + metaLines.size * 10.5f + 4f
+        val textH = noteLines.size * 12.5f + (if (fieldLines.isEmpty()) 0f else 4f + fieldLines.size * 11.5f)
+
+        val leftW = 230f
+        val gap = 14f
+        val rightX = margin + leftW + gap
+        val rightW = contentW - leftW - gap
+        val locH = leftW * 0.67f
+        // El bloque arranca donde quepan encabezado, texto y al menos el recorte.
+        var p = flow.ensure(headH + textH + locH + 16f)
+        var y = flow.y
+        marker(p, pin, margin + 9f, y + 8f, 9f)
+        val status = pin.status.label()
+        val sw = TextMetrics.width(status, 8f, true) + 12f
+        p.fillRect(pageW - margin - sw, y + 1f, sw, 14f, statusColor(pin.status))
+        p.text(pageW - margin - sw + 6f, y + 11f, 8f, status, 0xFFFFFFFF.toInt(), bold = true)
+        p.text(margin + 24f, y + 12f, 12f, ellipsize(title, 12f, contentW - 30f - sw, true), ink, bold = true)
+        y += 22f
+        metaLines.forEach { p.text(margin, y + 7f, 8f, it, muted); y += 10.5f }
+        y += 4f
+        noteLines.forEach { p.text(margin, y + 9f, 9.5f, it, ink); y += 12.5f }
+        if (fieldLines.isNotEmpty()) {
+            y += 4f
+            fieldLines.forEach { p.text(margin, y + 9f, 9f, it, muted); y += 11.5f }
+        }
+        y += 8f
+        flow.y = y
+
+        // Izquierda: ubicación en el plano.
+        val rowTop = flow.y
+        val crop = plan?.let { locationCrop(it, pin) }
+        if (crop != null) {
+            val img = flow.pdf.addJpeg(crop.bytes, crop.w, crop.h)
+            p.image(img, margin, rowTop, leftW, locH)
+            p.strokeRect(margin, rowTop, leftW, locH, rule)
+            marker(p, pin, margin + crop.pos.first * leftW, rowTop + crop.pos.second * locH)
+            p.text(margin, rowTop + locH + 10f, 7.5f, "Ubicación en el plano", muted)
+        }
+        val leftBottom = rowTop + (if (crop != null) locH + 14f else 0f)
+        val rowPage = p
+
+        // Derecha: fotos una debajo de otra; si no caben, siguen en la página siguiente.
+        val photos = data.photos[pin.id].orEmpty()
+        var ry = rowTop
+        val photoX = if (crop != null) rightX else margin
+        val photoW = if (crop != null) rightW else contentW * 0.62f
+        for (photo in photos) {
+            val loaded = photoJpeg(photo) ?: continue
+            val (bytes, pw, ph) = loaded
+            var dw = photoW
+            var dh = photoW * ph / pw
+            if (dh > 300f) { dh = 300f; dw = dh * pw / ph }
+            val caption = if (photo.caption.isBlank()) emptyList() else TextMetrics.wrap(photo.caption, 8f, photoW).take(3)
+            val cellH = dh + 4f + caption.size * 10f + 10f
+            flow.y = ry
+            val before = flow.page
+            p = flow.ensure(cellH)
+            if (p !== before) {
+                // Página nueva: las fotos siguen en la misma columna derecha.
+                ry = flow.y
+            }
+            val img = flow.pdf.addJpeg(bytes, pw, ph)
+            p.image(img, photoX + (photoW - dw) / 2, ry, dw, dh)
+            var cy = ry + dh + 11f
+            caption.forEach { p.text(photoX, cy, 8f, it, muted); cy += 10f }
+            ry += cellH
+        }
+        flow.y = if (flow.page === rowPage) maxOf(ry, leftBottom) else ry
+        val pp = flow.ensure(10f)
+        pp.line(margin, flow.y + 2f, pageW - margin, flow.y + 2f, rule)
+        flow.y += 14f
+    }
+
+    private data class Crop(val bytes: ByteArray, val w: Int, val h: Int, val pos: Pair<Float, Float>)
+
+    /** Recorte del plano alrededor del pin, con la posición relativa del pin dentro del recorte. */
+    private fun locationCrop(plan: Bitmap, pin: PinEntity): Crop? = runCatching {
+        val cw = minOf(plan.width, 480)
+        val ch = minOf(plan.height, (cw * 0.67f).roundToInt())
+        val px = (pin.x * plan.width).roundToInt()
+        val py = (pin.y * plan.height).roundToInt()
+        val x = (px - cw / 2).coerceIn(0, plan.width - cw)
+        val y = (py - ch / 2).coerceIn(0, plan.height - ch)
+        val sub = Bitmap.createBitmap(plan, x, y, cw, ch)
+        val bytes = jpeg(sub, 85)
+        if (sub !== plan) sub.recycle()
+        Crop(bytes, cw, ch, (px - x).toFloat() / cw to (py - y).toFloat() / ch)
+    }.getOrNull()
+
+    /** Foto reducida a ~1280 px como JPEG; se decodifica con submuestreo para no gastar memoria. */
+    private fun photoJpeg(photo: PhotoEntity): Triple<ByteArray, Int, Int>? = runCatching {
+        val file = File(photo.filePath).takeIf { it.exists() } ?: File(photo.thumbnailPath)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        val maxSide = if (lowRam) 1024 else 1400
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+        val bmp = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        try {
+            Triple(jpeg(bmp, 80), bmp.width, bmp.height)
+        } finally {
+            bmp.recycle()
+        }
+    }.getOrNull()
+
+    private fun measurementTable(flow: Flow, data: ExportData) {
+        val rows = data.documents.flatMap { d -> data.measurements[d.id].orEmpty().map { d to it } }
+        if (rows.isEmpty()) return
+        flow.finish()
+        var p = flow.ensure(40f)
+        p.text(margin, flow.y + 14f, 14f, "Mediciones", ink, bold = true)
+        flow.y += 26f
+        val cols = listOf(margin, margin + 190f, margin + 240f, margin + 300f, pageW - margin)
+        fun header(page: PdfWriter.Page) {
+            page.fillRect(margin, flow.y, pageW - 2 * margin, 16f, brand)
+            listOf("Plano", "Hoja", "Tipo", "Etiqueta").forEachIndexed { i, s -> page.text(cols[i] + 4f, flow.y + 11f, 8f, s, 0xFFFFFFFF.toInt(), bold = true) }
+            page.text(pageW - margin - 4f - TextMetrics.width("Valor", 8f, true), flow.y + 11f, 8f, "Valor", 0xFFFFFFFF.toInt(), bold = true)
+            flow.y += 16f
+        }
+        header(p)
+        rows.forEachIndexed { i, (doc, m) ->
+            val before = flow.page
+            p = flow.ensure(14f)
+            if (p !== before) header(p)
+            if (i % 2 == 1) p.fillRect(margin, flow.y, pageW - 2 * margin, 14f, 0xFFF4F6F9.toInt())
+            p.text(cols[0] + 4f, flow.y + 10f, 8f, ellipsize(doc.name, 8f, 182f), ink)
+            p.text(cols[1] + 4f, flow.y + 10f, 8f, "${m.pageIndex + 1}", ink)
+            p.text(cols[2] + 4f, flow.y + 10f, 8f, typeLabel(m.type), ink)
+            p.text(cols[3] + 4f, flow.y + 10f, 8f, ellipsize(m.label, 8f, 140f), ink)
+            val v = display(m)
+            p.text(pageW - margin - 4f - TextMetrics.width(v, 8f, true), flow.y + 10f, 8f, v, ink, bold = true)
+            flow.y += 14f
+        }
+    }
+
+    // ---------------------------------------------------------------- Excel
+
+    private fun writeExcel(data: ExportData, assets: Assets, file: File) {
+        val fields = data.fields
+        val maxPhotos = data.pins.values.flatten().maxOfOrNull { data.photos[it.id].orEmpty().size }?.coerceIn(0, 4) ?: 0
+        val obsRows = mutableListOf<List<Cell>>()
+        val obsImages = mutableListOf<SheetImage>()
+        val photoRows = mutableListOf<List<Cell>>()
+        val measureRows = mutableListOf<List<Cell>>()
+        val planRows = mutableListOf<List<Cell>>()
+        val textCols = 10 + fields.size
+        val imgH = 136
+        data.documents.forEach { doc ->
+            val folder = data.folderPath(doc)
+            val pins = data.pins[doc.id].orEmpty().sortedBy { it.number }
+            pins.forEach { pin ->
+                val photos = data.photos[pin.id].orEmpty()
+                val row = obsRows.size + 1
+                obsRows += listOf(
+                    cell(pin.number), cell(doc.name), cell(folder), cell(pin.pageIndex + 1),
+                    cell(pin.title), cell(pin.status.label()), cell(pin.priority.label()), cell(pin.assignee),
+                    cell(pin.dueDate?.let { dateOf(it) }), cell(pin.note),
+                ) + fields.map { f ->
+                    val raw = data.values[pin.id]?.get(f.id)
+                    val number = if (f.type == FieldType.NUMBER) raw?.replace(',', '.')?.toDoubleOrNull() else null
+                    if (number != null) cell(number) else cell(raw?.let { fieldValue(f, it) })
+                } + listOf(cell("")) + List(maxPhotos) { cell("") } + listOf(
+                    cell(photos.joinToString("\n") { it.caption }.trim()),
+                    cell(dateTimeOf(pin.createdAt)),
+                )
+                assets.crops[pin.id]?.let { crop -> obsImages += SheetImage(row, textCols, 204, imgH) { crop.readBytes() } }
+                photos.take(maxPhotos).forEachIndexed { k, photo ->
+                    val (w, h) = if (photo.width > 0 && photo.height > 0) photo.width to photo.height else 4 to 3
+                    val dw = (imgH * w / h).coerceAtMost(200)
+                    val dh = (dw * h / w).coerceAtMost(imgH)
+                    obsImages += SheetImage(row, textCols + 1 + k, dw, dh) {
+                        File(photo.thumbnailPath).takeIf { it.exists() }?.readBytes() ?: photoJpeg(photo)?.first
+                    }
+                }
+                photos.forEachIndexed { k, photo ->
+                    photoRows += listOf(
+                        cell(doc.name), cell(pin.number), cell(pin.title), cell(photoZipName(doc, pin, k)),
+                        cell(photo.caption), cell(dateTimeOf(photo.takenAt)),
+                    )
+                }
+            }
+            data.measurements[doc.id].orEmpty().forEach { m ->
+                val scale = data.scales[doc.id to m.pageIndex]
+                measureRows += listOf(
+                    cell(doc.name), cell(folder), cell(m.pageIndex + 1), cell(typeLabel(m.type)), cell(m.label),
+                    cell(m.value), cell(if (m.type == MeasurementType.AREA) "m²" else "m"),
+                    cell(scale?.let { it.ratioLabel.ifBlank { "1:" + MeasureMath.ratioOf(it.metersPerPoint).roundToInt() } }),
+                )
+            }
+            planRows += listOf(
+                cell(doc.name), cell(folder), cell(doc.pageCount), cell(doc.revision), cell(dateOf(doc.importedAt)),
+                cell(pins.size), cell(pins.count { it.status == PinStatus.OPEN || it.status == PinStatus.IN_PROGRESS }),
+                cell(data.measurements[doc.id].orEmpty().size),
+            )
+        }
+        val sheets = listOf(
+            Sheet(
+                "Observaciones",
+                listOf("N°", "Plano", "Especialidad", "Hoja", "Título", "Estado", "Prioridad", "Responsable", "Fecha límite", "Nota") +
+                    fields.map { it.name } + listOf("Ubicación") + List(maxPhotos) { "Foto ${it + 1}" } + listOf("Leyendas", "Creado"),
+                listOf(6, 24, 20, 6, 26, 11, 10, 16, 12, 40) + fields.map { 16 } + listOf(30) + List(maxPhotos) { 30 } + listOf(30, 16),
+                obsRows,
+                rowHeight = 110f,
+                images = obsImages,
+            ),
+            Sheet("Mediciones", listOf("Plano", "Especialidad", "Hoja", "Tipo", "Etiqueta", "Valor", "Unidad", "Escala"), listOf(28, 24, 7, 12, 28, 12, 8, 10), measureRows),
+            Sheet("Planos", listOf("Plano", "Especialidad", "Hojas", "Revisión", "Importado", "Observaciones", "Pendientes", "Mediciones"), listOf(30, 30, 8, 10, 12, 14, 12, 12), planRows),
+            Sheet("Fotos (ZIP)", listOf("Plano", "N°", "Observación", "Archivo en el ZIP", "Leyenda", "Fecha"), listOf(28, 6, 32, 44, 36, 17), photoRows),
+        )
+        file.outputStream().buffered().use { XlsxWriter.write(sheets, it) }
+    }
+
+    // ---------------------------------------------------------------- HTML
+
+    private fun hex(c: Int) = "#%06X".format(c and 0xFFFFFF)
+
+    private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+    private fun dataUri(bytes: ByteArray) = "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(bytes)
+
+    /** Un solo archivo .html con las imágenes incluidas: se abre en el navegador del celular o la PC. */
+    private fun writeHtml(data: ExportData, assets: Assets, file: File, progress: (String) -> Unit) {
+        file.bufferedWriter(Charsets.UTF_8).use { w ->
+            val all = data.pins.values.flatten()
+            w.write("<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\">")
+            w.write("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+            w.write("<title>Informe · ${esc(data.project.name)}</title><style>$HTML_CSS")
+            PinStatus.entries.forEach { st -> w.write(".s-${st.name}{--c:${hex(statusColor(st))}}") }
+            w.write("</style></head><body>")
+
+            // Portada y filtros
+            w.write("<header class=\"cover\"><p class=\"kicker\">INFORME DE OBSERVACIONES</p><h1>${esc(data.project.name)}</h1>")
+            if (data.project.client.isNotBlank()) w.write("<p class=\"client\">${esc(data.project.client)}</p>")
+            w.write("<p class=\"date\">Emitido el ${LocalDate.now().format(DATE)}</p></header><main>")
+            if (data.project.description.isNotBlank()) w.write("<p class=\"desc\">${esc(data.project.description)}</p>")
+            w.write("<div class=\"stats\">")
+            listOf(
+                "Planos" to data.documents.size, "Observaciones" to all.size,
+                "Mediciones" to data.measurementCount, "Fotos" to data.photos.values.sumOf { it.size },
+            ).forEach { (k, v) -> w.write("<div><b>$v</b><span>$k</span></div>") }
+            w.write("</div><div class=\"filters\"><span>Mostrar:</span>")
+            PinStatus.entries.forEach { st ->
+                w.write("<label class=\"chip s-${st.name}\"><input type=\"checkbox\" checked data-s=\"${st.name}\"><i></i>${esc(st.label())} (${all.count { it.status == st }})</label>")
+            }
+            w.write("</div><nav><h2>Planos</h2><ul>")
+            val withContent = data.documents.filter { d -> data.pins[d.id].orEmpty().isNotEmpty() || data.measurements[d.id].orEmpty().isNotEmpty() }
+            withContent.forEach { d ->
+                w.write("<li><a href=\"#d-${d.id}\">${esc(d.name)}</a> <small>${esc(data.folderPath(d))} · ${data.pins[d.id].orEmpty().size} obs.</small></li>")
+            }
+            w.write("</ul></nav>")
+
+            withContent.forEachIndexed { i, doc ->
+                progress("Armando HTML: plano ${i + 1} de ${withContent.size}")
+                val pins = data.pins[doc.id].orEmpty()
+                val measures = data.measurements[doc.id].orEmpty()
+                val indices = (pins.map { it.pageIndex } + measures.map { it.pageIndex }).distinct().sorted()
+                w.write("<section class=\"doc\" id=\"d-${doc.id}\">")
+                for (pageIndex in indices) {
+                    val page = data.pages[doc.id to pageIndex] ?: continue
+                    val pagePins = pins.filter { it.pageIndex == pageIndex }.sortedBy { it.number }
+                    val pageMeasures = measures.filter { it.pageIndex == pageIndex }
+                    val title = if (doc.pageCount > 1) "${doc.name} · Hoja ${pageIndex + 1}" else doc.name
+                    val scale = data.scales[doc.id to pageIndex]?.let { it.ratioLabel.ifBlank { "1:" + MeasureMath.ratioOf(it.metersPerPoint).roundToInt() } }
+                    w.write("<h2>${esc(title)}</h2><p class=\"sub\">${esc(data.folderPath(doc))}${scale?.let { " · Escala $it" } ?: ""} · ${pagePins.size} observaciones")
+                    if (pageMeasures.isNotEmpty()) w.write(" · ${pageMeasures.size} mediciones")
+                    w.write("</p>")
+
+                    // Plano con pines y mediciones
+                    val ratio = page.heightPt / page.widthPt
+                    w.write("<div class=\"plan\" style=\"aspect-ratio:${page.widthPt}/${page.heightPt}\">")
+                    assets.plans[doc.id to pageIndex]?.let { w.write("<img class=\"zoom\" alt=\"\" src=\"${dataUri(it.readBytes())}\">") }
+                    if (pageMeasures.isNotEmpty()) {
+                        val vh = 1000f * ratio
+                        w.write("<svg viewBox=\"0 0 1000 ${"%.1f".format(Locale.US, vh)}\" preserveAspectRatio=\"none\">")
+                        pageMeasures.forEach { m ->
+                            val pts = MeasureMath.decode(m.points)
+                            if (pts.isEmpty()) return@forEach
+                            val coords = pts.joinToString(" ") { "%.1f,%.1f".format(Locale.US, it.x * 1000, it.y * vh) }
+                            if (m.type == MeasurementType.AREA) w.write("<polygon class=\"area\" points=\"$coords\"/>")
+                            else w.write("<polyline class=\"len\" points=\"$coords\"/>")
+                        }
+                        w.write("</svg>")
+                        pageMeasures.forEach { m ->
+                            val pts = MeasureMath.decode(m.points)
+                            if (pts.isEmpty()) return@forEach
+                            val (ax, ay) = when (m.type) {
+                                MeasurementType.AREA -> pts.map { it.x }.average().toFloat() to pts.map { it.y }.average().toFloat()
+                                MeasurementType.DISTANCE -> (pts.first().x + pts.last().x) / 2 to (pts.first().y + pts.last().y) / 2
+                                MeasurementType.POLYLINE -> pts.last().x to pts.last().y
+                            }
+                            val label = if (m.label.isBlank()) display(m) else "${m.label}: ${display(m)}"
+                            w.write("<span class=\"mlabel\" style=\"left:${pct(ax)};top:${pct(ay)}\">${esc(label)}</span>")
+                        }
+                    }
+                    pagePins.forEach { pin ->
+                        w.write("<a class=\"pin s-${pin.status.name}\" data-s=\"${pin.status.name}\" href=\"#o-${pin.id}\" style=\"left:${pct(pin.x)};top:${pct(pin.y)}\">${pin.number}</a>")
+                    }
+                    w.write("</div>")
+
+                    // Fichas
+                    pagePins.forEach { pin -> htmlPin(w, data, assets, doc, page, pin) }
+                }
+                w.write("</section>")
+            }
+
+            // Tabla de mediciones
+            val rows = data.documents.flatMap { d -> data.measurements[d.id].orEmpty().map { d to it } }
+            if (rows.isNotEmpty()) {
+                w.write("<section class=\"doc\"><h2>Mediciones</h2><div class=\"tbl\"><table><thead><tr><th>Plano</th><th>Hoja</th><th>Tipo</th><th>Etiqueta</th><th>Valor</th></tr></thead><tbody>")
+                rows.forEach { (d, m) ->
+                    w.write("<tr><td>${esc(d.name)}</td><td>${m.pageIndex + 1}</td><td>${typeLabel(m.type)}</td><td>${esc(m.label)}</td><td class=\"num\">${esc(display(m))}</td></tr>")
+                }
+                w.write("</tbody></table></div></section>")
+            }
+            w.write("</main><footer>${esc(data.project.name)} · Generado con AcroDrawPDF</footer>")
+            w.write("<div id=\"lb\" hidden><img alt=\"\"></div><script>$HTML_JS</script></body></html>")
+        }
+    }
+
+    private fun pct(v: Float) = "%.3f%%".format(Locale.US, v * 100)
+
+    private fun htmlPin(w: java.io.Writer, data: ExportData, assets: Assets, doc: DocumentEntity, page: PageEntity, pin: PinEntity) {
+        val st = pin.status
+        w.write("<article class=\"obs s-${st.name}\" data-s=\"${st.name}\" id=\"o-${pin.id}\">")
+        w.write("<div class=\"head\"><span class=\"num\">${pin.number}</span><h3>${esc(pin.title.ifBlank { "Observación ${pin.number}" })}</h3><span class=\"badge\">${esc(st.label())}</span></div>")
+        w.write("<p class=\"meta\">${esc(pinMeta(doc, page, pin))}</p>")
+        if (pin.note.isNotBlank()) w.write("<p class=\"note\">${esc(pin.note)}</p>")
+        val fields = pinFields(data, pin)
+        if (fields.isNotEmpty()) {
+            w.write("<dl>")
+            fields.forEach { (k, v) -> w.write("<dt>${esc(k)}</dt><dd>${esc(v)}</dd>") }
+            w.write("</dl>")
+        }
+        val photos = data.photos[pin.id].orEmpty()
+        val crop = assets.crops[pin.id]
+        if (crop != null || photos.isNotEmpty()) {
+            w.write("<div class=\"row\">")
+            if (crop != null) w.write("<figure class=\"loc\"><img class=\"zoom\" alt=\"Ubicación\" src=\"${dataUri(crop.readBytes())}\"><figcaption>Ubicación en el plano</figcaption></figure>")
+            w.write("<div class=\"photos\">")
+            photos.forEach { photo ->
+                val bytes = photoJpeg(photo)?.first ?: return@forEach
+                w.write("<figure><img class=\"zoom\" loading=\"lazy\" alt=\"\" src=\"${dataUri(bytes)}\">")
+                if (photo.caption.isNotBlank()) w.write("<figcaption>${esc(photo.caption)}</figcaption>")
+                w.write("</figure>")
+            }
+            w.write("</div></div>")
+        }
+        w.write("</article>")
+    }
+
+    // ---------------------------------------------------------------- utilidades
+
+    private fun fieldValue(f: CustomFieldEntity, raw: String): String = when (f.type) {
+        FieldType.BOOLEAN -> if (raw == "true") "Sí" else "No"
+        FieldType.DATE -> runCatching { LocalDate.parse(raw).format(DATE) }.getOrDefault(raw)
+        else -> raw
+    }
+
+    private fun typeLabel(t: MeasurementType) = when (t) {
+        MeasurementType.DISTANCE -> "Distancia"
+        MeasurementType.POLYLINE -> "Polilínea"
+        MeasurementType.AREA -> "Área"
+    }
+
+    private fun jpeg(bitmap: Bitmap, quality: Int): ByteArray =
+        ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it) }.toByteArray()
+
+    private fun ellipsize(s: String, size: Float, max: Float, bold: Boolean = false): String {
+        if (TextMetrics.width(s, size, bold) <= max) return s
+        var end = s.length
+        while (end > 1 && TextMetrics.width(s.substring(0, end) + "…", size, bold) > max) end--
+        return s.substring(0, end) + "…"
+    }
+
+    private fun dateOf(millis: Long) = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate().format(DATE)
+    private fun dateTimeOf(millis: Long) = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(DATE_TIME)
+
+    companion object {
+        private const val HTML_CSS = ":root{--ink:#1B1F27;--mut:#5F6673;--brand:#1F4E8C;--rule:#D5D9E0;--bg:#F3F5F8}" +
+            "*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--ink);background:var(--bg)}" +
+            ".cover{background:var(--brand);color:#fff;padding:32px 20px}.cover h1{margin:6px 0;font-size:28px}.kicker{margin:0;font-size:12px;letter-spacing:.08em;color:#BFD3F0;font-weight:700}" +
+            ".client{margin:0;color:#DDE7F5}.date{margin:10px 0 0;font-size:13px;color:#BFD3F0}" +
+            "main{max-width:1100px;margin:0 auto;padding:16px}.desc{color:var(--mut)}" +
+            ".stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0}.stats div{background:#fff;border-radius:12px;padding:12px}.stats b{display:block;font-size:24px;color:var(--brand)}.stats span{font-size:12px;color:var(--mut)}" +
+            ".filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 16px}.chip{display:flex;gap:6px;align-items:center;background:#fff;border-radius:20px;padding:6px 12px;font-size:13px;cursor:pointer}.chip input{display:none}.chip i{width:10px;height:10px;border-radius:50%;background:var(--c)}.chip:has(input:not(:checked)){opacity:.45}" +
+            "nav{background:#fff;border-radius:12px;padding:8px 16px}nav h2{font-size:16px}nav ul{padding-left:18px}nav small{color:var(--mut)}a{color:var(--brand)}" +
+            ".doc{margin-top:24px}.doc h2{margin:24px 0 2px;font-size:20px}.sub{margin:0 0 10px;color:var(--mut);font-size:13px}" +
+            ".plan{position:relative;background:#fff;border:1px solid var(--rule);width:100%}.plan img{width:100%;height:100%;display:block}.plan svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}" +
+            ".area{fill:rgba(224,122,31,.2);stroke:#E07A1F;stroke-width:2;vector-effect:non-scaling-stroke}.len{fill:none;stroke:#E07A1F;stroke-width:2;vector-effect:non-scaling-stroke}" +
+            ".mlabel{position:absolute;transform:translate(-50%,-50%);background:#E07A1F;color:#fff;font-size:11px;font-weight:700;padding:1px 6px;border-radius:6px;white-space:nowrap}" +
+            ".pin{position:absolute;transform:translate(-50%,-50%);width:24px;height:24px;border-radius:50%;background:var(--c);border:2px solid #fff;color:#fff;font:700 11px/20px system-ui;text-align:center;text-decoration:none;box-shadow:0 1px 3px rgba(0,0,0,.35)}" +
+            ".obs{background:#fff;border-radius:14px;padding:14px 16px;margin:14px 0;border-left:5px solid var(--c);scroll-margin-top:12px}.obs:target{box-shadow:0 0 0 3px var(--c)}" +
+            ".head{display:flex;gap:10px;align-items:center}.head h3{margin:0;font-size:17px;flex:1}.num{width:28px;height:28px;border-radius:50%;background:var(--c);color:#fff;font-weight:700;display:grid;place-items:center;flex:none}" +
+            ".badge{background:var(--c);color:#fff;font-size:12px;font-weight:700;padding:3px 10px;border-radius:10px}.meta{color:var(--mut);font-size:13px;margin:6px 0}.note{white-space:pre-wrap;margin:6px 0}" +
+            "dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;font-size:14px;margin:6px 0}dt{color:var(--mut)}dd{margin:0}" +
+            ".row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:14px;margin-top:10px;align-items:start}figure{margin:0 0 10px}figure img{width:100%;border-radius:8px;display:block;cursor:zoom-in}figcaption{font-size:12px;color:var(--mut);margin-top:3px}" +
+            ".tbl{overflow-x:auto;background:#fff;border-radius:12px}table{border-collapse:collapse;width:100%;font-size:14px}th{background:var(--brand);color:#fff;text-align:left;padding:8px}td{padding:7px 8px;border-top:1px solid var(--rule)}.num{text-align:right}td.num{font-weight:700}" +
+            "footer{text-align:center;color:var(--mut);font-size:12px;padding:24px}" +
+            "#lb{position:fixed;inset:0;background:rgba(0,0,0,.92);overflow:auto;z-index:9;cursor:zoom-out}#lb img{display:block;min-width:100%;max-width:none}" +
+            ".hide{display:none!important}@media(max-width:640px){.stats{grid-template-columns:repeat(2,1fr)}.row{grid-template-columns:1fr}.pin{width:20px;height:20px;font-size:10px;line-height:16px}}" +
+            "@media print{.filters,nav,#lb{display:none}.obs{break-inside:avoid}}"
+
+        private const val HTML_JS = "document.querySelectorAll('.filters input').forEach(function(c){c.onchange=function(){" +
+            "document.querySelectorAll('[data-s=\"'+c.dataset.s+'\"]').forEach(function(e){if(e!==c)e.classList.toggle('hide',!c.checked)})}});" +
+            "var lb=document.getElementById('lb'),li=lb.querySelector('img');" +
+            "document.querySelectorAll('img.zoom').forEach(function(i){i.onclick=function(){li.src=i.src;li.style.width=i.closest('.plan')?'250%':'100%';lb.hidden=false}});" +
+            "lb.onclick=function(){lb.hidden=true;li.src=''};"
+
+        private val DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy")
+        private val DATE_TIME = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+
+        fun safeName(s: String) = s.replace(Regex("""[\\/:*?"<>|\s]+"""), "_").trim('_').take(60).ifBlank { "proyecto" }
+
+        fun photoZipName(doc: DocumentEntity, pin: PinEntity, index: Int) =
+            "fotos/${safeName(doc.name)}/obs-${pin.number.toString().padStart(3, '0')}-${index + 1}.jpg"
+    }
+}

@@ -2,4 +2,6 @@
 <paths>
     <!-- Fotos de la cámara antes de procesarlas -->
     <cache-path name="camera" path="camera/" />
+    <!-- Informes exportados para compartir -->
+    <cache-path name="exports" path="exports/" />
 </paths>

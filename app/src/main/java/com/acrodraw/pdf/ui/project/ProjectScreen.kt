@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Edit
@@ -64,6 +65,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
@@ -112,6 +114,12 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
         picker.launch(arrayOf("application/pdf"))
     }
     LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
+    val exporting by viewModel.exporting.collectAsStateWithLifecycle()
+    var showExport by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { viewModel.exported.collect { (file, kind) -> shareExport(context, file, kind) } }
+    if (showExport) ExportDialog(onDismiss = { showExport = false }, onExport = { showExport = false; viewModel.export(it) })
+    exporting?.let { ExportProgressDialog(it) }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -144,6 +152,9 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
                         }
                         IconButton(onClick = { showFields = true }) {
                             Icon(Icons.Outlined.Tune, "Campos adicionales")
+                        }
+                        IconButton(onClick = { showExport = true }) {
+                            Icon(Icons.Outlined.IosShare, "Exportar informe")
                         }
                     },
                 )

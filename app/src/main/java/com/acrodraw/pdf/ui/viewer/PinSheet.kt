@@ -62,12 +62,6 @@ import com.acrodraw.pdf.ui.components.PinMarker
 import com.acrodraw.pdf.ui.theme.StatusColors
 import com.acrodraw.pdf.ui.theme.label
 
-private fun PinPriority.label() = when (this) {
-    PinPriority.LOW -> "Baja"
-    PinPriority.MEDIUM -> "Media"
-    PinPriority.HIGH -> "Alta"
-    PinPriority.CRITICAL -> "Crítica"
-}
 
 /**
  * Panel de la observación. Todo se guarda al escribir, sin botón "Guardar".

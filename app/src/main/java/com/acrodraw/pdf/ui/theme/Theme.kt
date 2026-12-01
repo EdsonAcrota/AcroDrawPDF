@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.acrodraw.pdf.data.db.PinPriority
 import com.acrodraw.pdf.data.db.PinStatus
 
 private val Blueprint = Color(0xFF1F4E8C)
@@ -54,6 +55,13 @@ object StatusColors {
         PinStatus.RESOLVED -> Color(0xFF2E9D5B)
         PinStatus.DISMISSED -> Color(0xFF7A808C)
     }
+}
+
+fun PinPriority.label(): String = when (this) {
+    PinPriority.LOW -> "Baja"
+    PinPriority.MEDIUM -> "Media"
+    PinPriority.HIGH -> "Alta"
+    PinPriority.CRITICAL -> "Crítica"
 }
 
 fun PinStatus.label(): String = when (this) {

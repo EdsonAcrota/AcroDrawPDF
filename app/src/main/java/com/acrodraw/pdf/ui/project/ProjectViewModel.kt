@@ -27,6 +27,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.acrodraw.pdf.data.export.ExportKind
+import com.acrodraw.pdf.data.export.ProjectExporter
+import java.io.File
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 
 data class DocumentSummary(val document: DocumentEntity, val statusCounts: Map<PinStatus, Int>)
@@ -41,6 +45,7 @@ class ProjectViewModel @Inject constructor(
     private val fieldDao: CustomFieldDao,
     private val importer: PdfImporter,
     private val documents: DocumentRepository,
+    private val exporter: ProjectExporter,
 ) : ViewModel() {
     private val projectId: String = checkNotNull(savedState["projectId"])
 
@@ -88,6 +93,30 @@ class ProjectViewModel @Inject constructor(
 
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
+
+    /** Texto de avance mientras se exporta; null si no hay exportación en curso. */
+    private val _exporting = MutableStateFlow<String?>(null)
+    val exporting = _exporting.asStateFlow()
+
+    private val _exported = Channel<Pair<File, ExportKind>>(Channel.BUFFERED)
+    val exported = _exported.receiveAsFlow()
+
+    fun export(kind: ExportKind) {
+        if (_exporting.value != null) return
+        _exporting.value = "Preparando ${kind.label.lowercase()}…"
+        viewModelScope.launch {
+            try {
+                val file = exporter.export(projectId, kind) { _exporting.value = it }
+                _exported.send(file to kind)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _messages.send("No se pudo exportar: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                _exporting.value = null
+            }
+        }
+    }
 
     fun startImport(uri: Uri) {
         viewModelScope.launch {

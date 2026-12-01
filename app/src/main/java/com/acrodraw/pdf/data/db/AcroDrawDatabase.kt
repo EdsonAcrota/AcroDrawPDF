@@ -31,6 +31,7 @@ abstract class AcroDrawDatabase : RoomDatabase() {
     abstract fun photoDao(): PhotoDao
     abstract fun customFieldDao(): CustomFieldDao
     abstract fun measureDao(): MeasureDao
+    abstract fun exportDao(): ExportDao
 }
 
 /** v1 → v2: especialidades y hoja de origen del plano. Conserva los datos existentes. */

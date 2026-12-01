@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material3.AlertDialog
@@ -41,8 +42,9 @@ fun ExportDialog(onDismiss: () -> Unit, onExport: (ExportKind) -> Unit) {
                 ExportKind.entries.forEach { kind ->
                     val (icon, detail) = when (kind) {
                         ExportKind.PDF -> Icons.Outlined.PictureAsPdf to "Planos con sus observaciones y mediciones, y una ficha por observación con fotos y campos."
-                        ExportKind.EXCEL -> Icons.Outlined.TableChart to "Hojas de observaciones (con campos adicionales), mediciones, fotos y planos."
-                        ExportKind.ZIP -> Icons.Outlined.Archive to "El informe PDF, el Excel y todas las fotos originales en carpetas."
+                        ExportKind.HTML -> Icons.Outlined.Language to "Página para el navegador con planos, pines, fichas y fotos incluidas. Se puede filtrar por estado."
+                        ExportKind.EXCEL -> Icons.Outlined.TableChart to "Una fila por observación con su ubicación y fotos dentro de las celdas, más mediciones y planos."
+                        ExportKind.ZIP -> Icons.Outlined.Archive to "Informe PDF y HTML, el Excel y todas las fotos originales en carpetas."
                     }
                     ListItem(
                         headlineContent = { Text(kind.label) },
@@ -81,6 +83,7 @@ fun shareExport(context: Context, file: File, kind: ExportKind) {
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
     val mime = when (kind) {
         ExportKind.PDF -> "application/pdf"
+        ExportKind.HTML -> "text/html"
         ExportKind.EXCEL -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         ExportKind.ZIP -> "application/zip"
     }

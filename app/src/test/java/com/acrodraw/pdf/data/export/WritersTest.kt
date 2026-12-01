@@ -73,6 +73,26 @@ class WritersTest {
     }
 
     @Test
+    fun xlsxEmbedsImages() {
+        val bos = ByteArrayOutputStream()
+        val img = SheetImage(1, 2, 100, 80) { byteArrayOf(9, 9, 9) }
+        val missing = SheetImage(1, 3, 100, 80) { null }
+        XlsxWriter.write(listOf(Sheet("Fichas", listOf("A", "B", "Foto", "Foto 2"), listOf(10, 10, 20, 20), listOf(listOf(cell("x"))), 110f, listOf(img, missing))), bos)
+        val names = mutableMapOf<String, String>()
+        ZipInputStream(ByteArrayInputStream(bos.toByteArray())).use { zip ->
+            while (true) {
+                val e = zip.nextEntry ?: break
+                names[e.name] = zip.readBytes().toString(Charsets.ISO_8859_1)
+            }
+        }
+        assertTrue(names.containsKey("xl/media/image1.jpeg"))
+        assertTrue(!names.containsKey("xl/media/image2.jpeg"))
+        assertTrue(names.getValue("xl/worksheets/sheet1.xml").contains("<drawing r:id=\"rId1\"/>"))
+        assertTrue(names.getValue("xl/worksheets/sheet1.xml").contains("ht=\"110.0\""))
+        assertEquals(1, Regex("oneCellAnchor>").findAll(names.getValue("xl/drawings/drawing1.xml")).count() / 2)
+    }
+
+    @Test
     fun columnNames() {
         assertEquals("A", XlsxWriter.column(0))
         assertEquals("Z", XlsxWriter.column(25))

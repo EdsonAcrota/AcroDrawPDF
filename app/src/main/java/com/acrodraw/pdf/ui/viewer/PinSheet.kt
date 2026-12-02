@@ -199,6 +199,11 @@ fun PinSheet(
         )
         Spacer(Modifier.height(8.dp))
         val due = pin.dueDate?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+        val dueOpen = pin.status == PinStatus.OPEN || pin.status == PinStatus.IN_PROGRESS
+        val dueText: String? = due?.takeIf { dueOpen }?.let { d ->
+            val days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.now(), d)
+            if (days < 0) "Vencida hace ${-days} días" else if (days == 0L) "Vence hoy" else "Faltan $days días"
+        }
         OutlinedTextField(
             value = due?.format(SHEET_DATE).orEmpty(),
             onValueChange = {},
@@ -210,11 +215,9 @@ fun PinSheet(
                     IconButton(onClick = { pickingDue = true }) { Icon(Icons.Outlined.CalendarMonth, "Elegir fecha") }
                 }
             },
-            supportingText = due?.let { d ->
-                val days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.now(), d)
-                val open = pin.status == PinStatus.OPEN || pin.status == PinStatus.IN_PROGRESS
-                if (open) @Composable { Text(if (days < 0) "Vencida hace ${-days} días" else if (days == 0L) "Vence hoy" else "Faltan $days días") } else null
-            },
+            supportingText = if (dueText != null) {
+                { Text(dueText) }
+            } else null,
             modifier = Modifier.fillMaxWidth(),
         )
         if (pickingDue) {

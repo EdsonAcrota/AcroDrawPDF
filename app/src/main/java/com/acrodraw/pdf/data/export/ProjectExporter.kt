@@ -17,6 +17,7 @@ import com.acrodraw.pdf.data.db.PinEntity
 import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.data.db.ProjectEntity
 import com.acrodraw.pdf.data.db.SpecialtyEntity
+import com.acrodraw.pdf.data.db.rfiCode
 import com.acrodraw.pdf.data.measure.MeasureMath
 import com.acrodraw.pdf.data.pdf.PdfDocumentRenderer
 import com.acrodraw.pdf.ui.theme.label

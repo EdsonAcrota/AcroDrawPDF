@@ -18,6 +18,11 @@ import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.data.db.ProjectEntity
 import com.acrodraw.pdf.data.db.SpecialtyEntity
 import com.acrodraw.pdf.data.db.rfiCode
+import com.acrodraw.pdf.data.db.AnnotationEntity
+import com.acrodraw.pdf.data.db.PinEventEntity
+import com.acrodraw.pdf.data.db.PersonEntity
+import com.acrodraw.pdf.data.db.PinEventType
+import com.acrodraw.pdf.data.annot.AnnotPainter
 import com.acrodraw.pdf.data.measure.MeasureMath
 import com.acrodraw.pdf.data.pdf.PdfDocumentRenderer
 import com.acrodraw.pdf.ui.theme.label
@@ -52,7 +57,19 @@ class ExportData(
     val values: Map<String, Map<String, String>>,
     val scales: Map<Pair<String, Int>, PageScaleEntity>,
     val measurements: Map<String, List<MeasurementEntity>>,
+    val events: Map<String, List<PinEventEntity>> = emptyMap(),
+    val annotations: Map<String, List<AnnotationEntity>> = emptyMap(),
+    val people: List<PersonEntity> = emptyList(),
 ) {
+    /** Páginas del plano que salen en el informe: con pines, mediciones o anotaciones. */
+    fun pageIndices(doc: DocumentEntity): List<Int> =
+        (pins[doc.id].orEmpty().map { it.pageIndex } + measurements[doc.id].orEmpty().map { it.pageIndex } +
+            annotations[doc.id].orEmpty().map { it.pageIndex }).distinct().sorted()
+
+    fun hasContent(doc: DocumentEntity) = pageIndices(doc).isNotEmpty()
+
+    fun annotationsOn(docId: String, pageIndex: Int) = annotations[docId].orEmpty().filter { it.pageIndex == pageIndex }
+
     fun folderPath(doc: DocumentEntity): String {
         val names = mutableListOf<String>()
         var id = doc.specialtyId
@@ -75,11 +92,16 @@ class ExportData(
         get() = documents.flatMap { d -> pins[d.id].orEmpty().filter { it.isRfi }.map { d to it } }.sortedBy { it.second.rfiNumber ?: Int.MAX_VALUE }
 
     /** Copia con solo los RFI y sin mediciones, para el informe de RFI. */
-    fun onlyRfi() = ExportData(
-        project, folders, documents, pages,
-        pins.mapValues { (_, v) -> v.filter { it.isRfi } }.filterValues { it.isNotEmpty() },
-        photos, fields, values, scales, emptyMap(),
-    ).also { it.rfiOnly = true }
+    fun onlyRfi(): ExportData {
+        val rfiPins = pins.mapValues { (_, v) -> v.filter { it.isRfi } }.filterValues { it.isNotEmpty() }
+        // Las anotaciones van solo en las hojas que tienen algún RFI.
+        val rfiAnnotations = annotations.mapValues { (docId, v) ->
+            val pagesWithRfi = rfiPins[docId].orEmpty().map { it.pageIndex }.toSet()
+            v.filter { it.pageIndex in pagesWithRfi }
+        }.filterValues { it.isNotEmpty() }
+        return ExportData(project, folders, documents, pages, rfiPins, photos, fields, values, scales, emptyMap(), events, rfiAnnotations, people)
+            .also { it.rfiOnly = true }
+    }
     val measurementCount get() = measurements.values.sumOf { it.size }
 }
 
@@ -156,17 +178,18 @@ class ProjectExporter @Inject constructor(
         try {
             val plans = mutableMapOf<Pair<String, Int>, File>()
             val crops = mutableMapOf<String, File>()
-            val docs = data.documents.filter { d -> data.pins[d.id].orEmpty().isNotEmpty() || data.measurements[d.id].orEmpty().isNotEmpty() }
+            val docs = data.documents.filter { data.hasContent(it) }
             docs.forEachIndexed { i, doc ->
                 progress("Preparando plano ${i + 1} de ${docs.size}: ${doc.name}")
                 val pins = data.pins[doc.id].orEmpty()
-                val indices = (pins.map { it.pageIndex } + data.measurements[doc.id].orEmpty().map { it.pageIndex }).distinct()
+                val indices = data.pageIndices(doc)
                 val renderer = runCatching { PdfDocumentRenderer(File(doc.filePath)) }.getOrNull() ?: return@forEachIndexed
                 try {
                     for (pageIndex in indices) {
                         val page = data.pages[doc.id to pageIndex] ?: continue
                         val px = if (planImages) (if (lowRam) 1800 else 2400) else 1400
                         val plan = runCatching { renderer.renderPage(doc.firstPage + page.pageIndex, px) }.getOrNull() ?: continue
+                        annotate(plan, data, doc.id, pageIndex)
                         try {
                             if (planImages) {
                                 plans[doc.id to pageIndex] = File(tmp, "plano_${plans.size}.jpg").also { it.writeBytes(jpeg(plan, 80)) }
@@ -218,6 +241,13 @@ class ProjectExporter @Inject constructor(
         try { jpeg(out, 85) } finally { out.recycle() }
     }.getOrNull()
 
+    /** Dibuja las anotaciones de la página sobre la imagen del plano (sale así en recortes, PDF y HTML). */
+    private fun annotate(plan: Bitmap, data: ExportData, docId: String, pageIndex: Int) {
+        val list = data.annotationsOn(docId, pageIndex)
+        if (list.isEmpty() || !plan.isMutable) return
+        runCatching { AnnotPainter.draw(android.graphics.Canvas(plan), plan.width.toFloat(), plan.height.toFloat(), list) }
+    }
+
     private suspend fun load(projectId: String): ExportData {
         val project = checkNotNull(dao.project(projectId)) { "Proyecto no encontrado" }
         val folders = dao.specialties(projectId)
@@ -249,6 +279,9 @@ class ProjectExporter @Inject constructor(
             values = dao.values(projectId).groupBy { it.pinId }.mapValues { (_, v) -> v.associate { it.fieldId to it.value } },
             scales = dao.scales(projectId).associateBy { it.documentId to it.pageIndex },
             measurements = dao.measurements(projectId).groupBy { it.documentId },
+            events = dao.events(projectId).groupBy { it.pinId },
+            annotations = dao.annotations(projectId).groupBy { it.documentId },
+            people = dao.people(projectId),
         )
     }
 
@@ -260,12 +293,12 @@ class ProjectExporter @Inject constructor(
             val footer = data.project.name + if (data.rfiOnly) " · Registro de RFI" else " · Informe de observaciones"
             val flow = Flow(pdf, footer)
             cover(pdf, data, footer)
-            val withContent = data.documents.filter { d -> data.pins[d.id].orEmpty().isNotEmpty() || data.measurements[d.id].orEmpty().isNotEmpty() }
+            val withContent = data.documents.filter { data.hasContent(it) }
             withContent.forEachIndexed { i, doc ->
                 progress("Plano ${i + 1} de ${withContent.size}: ${doc.name}")
                 val pins = data.pins[doc.id].orEmpty()
                 val measures = data.measurements[doc.id].orEmpty()
-                val pageIndices = (pins.map { it.pageIndex } + measures.map { it.pageIndex }).distinct().sorted()
+                val pageIndices = data.pageIndices(doc)
                 val renderer = runCatching { PdfDocumentRenderer(File(doc.filePath)) }.getOrNull()
                 try {
                     for (pageIndex in pageIndices) {
@@ -273,7 +306,7 @@ class ProjectExporter @Inject constructor(
                         val pagePins = pins.filter { it.pageIndex == pageIndex }.sortedWith(compareBy({ it.isRfi }, { if (it.isRfi) it.rfiNumber ?: 0 else it.number }))
                         val pageMeasures = measures.filter { it.pageIndex == pageIndex }
                         flow.finish()
-                        val bitmap = planBitmap(renderer, doc, page)
+                        val bitmap = planBitmap(renderer, doc, page)?.also { annotate(it, data, doc.id, pageIndex) }
                         try {
                             planPage(pdf, data, doc, page, bitmap, pagePins, pageMeasures, footer)
                             for (pin in pagePins) pinBlock(flow, data, doc, page, pin, bitmap)
@@ -528,9 +561,11 @@ class ProjectExporter @Inject constructor(
         else TextMetrics.wrap(pin.answer?.takeIf { it.isNotBlank() } ?: "Sin respuesta todavía.", 9.5f, contentW).take(45)
         val answerMeta = if (pin.isRfi) answerMeta(pin) else null
         val fieldLines = pinFields(data, pin).flatMap { (k, v) -> TextMetrics.wrap("$k: $v", 9f, contentW) }
+        val historyLines = historyOf(data, pin).flatMap { TextMetrics.wrap(it, 8.5f, contentW - 8f) }.take(40)
         val headH = 22f + metaLines.size * 10.5f + 4f
         val labelsH = if (pin.isRfi) 2 * 13f + (if (answerMeta != null) 11f else 0f) + 6f else 0f
-        val textH = (noteLines.size + answerLines.size) * 12.5f + labelsH + (if (fieldLines.isEmpty()) 0f else 4f + fieldLines.size * 11.5f)
+        val textH = (noteLines.size + answerLines.size) * 12.5f + labelsH + (if (fieldLines.isEmpty()) 0f else 4f + fieldLines.size * 11.5f) +
+            (if (historyLines.isEmpty()) 0f else 19f + historyLines.size * 10.5f)
 
         val leftW = 230f
         val gap = 14f
@@ -560,6 +595,11 @@ class ProjectExporter @Inject constructor(
         if (fieldLines.isNotEmpty()) {
             y += 4f
             fieldLines.forEach { p.text(margin, y + 9f, 9f, it, muted); y += 11.5f }
+        }
+        if (historyLines.isNotEmpty()) {
+            y += 6f
+            p.text(margin, y + 9f, 8f, "HISTORIAL", brand, bold = true); y += 13f
+            historyLines.forEach { p.text(margin + 8f, y + 8f, 8.5f, it, ink); y += 10.5f }
         }
         y += 8f
         flow.y = y
@@ -640,6 +680,22 @@ class ProjectExporter @Inject constructor(
             bmp.recycle()
         }
     }.getOrNull()
+
+    /** Historial legible de un pin, del más antiguo al más reciente. */
+    private fun historyOf(data: ExportData, pin: PinEntity): List<String> {
+        val events = data.events[pin.id].orEmpty()
+        if (events.isEmpty()) return emptyList()
+        return listOf("${dateTimeOf(pin.createdAt)} · Creada") + events.map { e ->
+            val head = "${dateTimeOf(e.createdAt)} · " + when (e.type) {
+                PinEventType.STATUS -> "Estado: " + (e.status?.label(pin.isRfi) ?: "")
+                PinEventType.ASSIGNED -> "Asignada a ${e.text}"
+                else -> e.type.label(pin.isRfi) + if (e.author.isNotBlank()) " (${e.author})" else ""
+            }
+            val body = if (e.type == PinEventType.STATUS || e.type == PinEventType.ASSIGNED) "" else e.text.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
+            val closed = if (e.type != PinEventType.STATUS) e.status?.let { " → ${it.label(pin.isRfi)}" } ?: "" else ""
+            head + body + closed
+        }
+    }
 
     private fun pinTitle(pin: PinEntity): String {
         val t = pin.title.ifBlank { if (pin.isRfi) "Consulta" else "Observación ${pin.number}" }
@@ -800,6 +856,44 @@ class ProjectExporter @Inject constructor(
                 rfiRows,
             ),
         )
+        val historyRows = data.documents.flatMap { doc ->
+            data.pins[doc.id].orEmpty().sortedBy { it.number }.flatMap { pin ->
+                data.events[pin.id].orEmpty().map { e ->
+                    listOf(
+                        pin.rfiCode?.let { cell(it) } ?: cell(pin.number), cell(doc.name), cell(pin.title),
+                        cell(dateTimeOf(e.createdAt)), cell(e.type.label(pin.isRfi)),
+                        cell(if (e.type == PinEventType.ASSIGNED) e.text else e.author),
+                        cell(if (e.type == PinEventType.STATUS || e.type == PinEventType.ASSIGNED) "" else e.text),
+                        cell(e.status?.label(pin.isRfi)),
+                    )
+                }
+            }
+        }
+        val extraSheets = buildList {
+            if (historyRows.isNotEmpty()) add(
+                Sheet(
+                    "Historial",
+                    listOf("N°", "Plano", "Título", "Fecha", "Tipo", "Quién", "Detalle", "Estado"),
+                    listOf(9, 24, 26, 16, 16, 22, 50, 13),
+                    historyRows,
+                ),
+            )
+            if (data.people.isNotEmpty()) add(
+                Sheet(
+                    "Responsables",
+                    listOf("Nombre", "Especialidad", "Cargo", "Empresa", "Teléfono", "Correo", "Asignadas", "Pendientes"),
+                    listOf(26, 22, 20, 22, 14, 28, 11, 11),
+                    data.people.map { person ->
+                        val mine = data.pins.values.flatten().filter { it.assignee.trim().equals(person.name.trim(), ignoreCase = true) }
+                        listOf(
+                            cell(person.name), cell(person.specialtyId?.let { data.folders[it]?.name }), cell(person.role), cell(person.company),
+                            cell(person.phone), cell(person.email), cell(mine.size),
+                            cell(mine.count { it.status == PinStatus.OPEN || it.status == PinStatus.IN_PROGRESS }),
+                        )
+                    },
+                ),
+            )
+        }
         val sheets = rfiSheet + listOf(
             Sheet(
                 "Observaciones",
@@ -813,7 +907,7 @@ class ProjectExporter @Inject constructor(
             Sheet("Mediciones", listOf("Plano", "Especialidad", "Hoja", "Tipo", "Etiqueta", "Valor", "Unidad", "Escala"), listOf(28, 24, 7, 12, 28, 12, 8, 10), measureRows),
             Sheet("Planos", listOf("Plano", "Especialidad", "Hojas", "Revisión", "Importado", "Observaciones", "Pendientes", "Mediciones"), listOf(30, 30, 8, 10, 12, 14, 12, 12), planRows),
             Sheet("Fotos (ZIP)", listOf("Plano", "N°", "Observación", "Archivo en el ZIP", "Leyenda", "Fecha"), listOf(28, 6, 32, 44, 36, 17), photoRows),
-        )
+        ) + extraSheets
         file.outputStream().buffered().use { XlsxWriter.write(sheets, it) }
     }
 
@@ -851,7 +945,7 @@ class ProjectExporter @Inject constructor(
                 w.write("<label class=\"chip s-${st.name}\"><input type=\"checkbox\" checked data-s=\"${st.name}\"><i></i>${esc(st.label())} (${all.count { it.status == st }})</label>")
             }
             w.write("</div><nav><h2>Planos</h2><ul>")
-            val withContent = data.documents.filter { d -> data.pins[d.id].orEmpty().isNotEmpty() || data.measurements[d.id].orEmpty().isNotEmpty() }
+            val withContent = data.documents.filter { data.hasContent(it) }
             withContent.forEach { d ->
                 w.write("<li><a href=\"#d-${d.id}\">${esc(d.name)}</a> <small>${esc(data.folderPath(d))} · ${data.pins[d.id].orEmpty().size} obs.</small></li>")
             }
@@ -862,7 +956,7 @@ class ProjectExporter @Inject constructor(
                 progress("Armando HTML: plano ${i + 1} de ${withContent.size}")
                 val pins = data.pins[doc.id].orEmpty()
                 val measures = data.measurements[doc.id].orEmpty()
-                val indices = (pins.map { it.pageIndex } + measures.map { it.pageIndex }).distinct().sorted()
+                val indices = data.pageIndices(doc)
                 w.write("<section class=\"doc\" id=\"d-${doc.id}\">")
                 for (pageIndex in indices) {
                     val page = data.pages[doc.id to pageIndex] ?: continue
@@ -969,6 +1063,12 @@ class ProjectExporter @Inject constructor(
             fields.forEach { (k, v) -> w.write("<dt>${esc(k)}</dt><dd>${esc(v)}</dd>") }
             w.write("</dl>")
         }
+        val history = historyOf(data, pin)
+        if (history.isNotEmpty()) {
+            w.write("<details class=\"hist\"${if (data.events[pin.id].orEmpty().any { it.type == PinEventType.FIX }) " open" else ""}><summary>Historial (${history.size})</summary><ul>")
+            history.forEach { w.write("<li>${esc(it)}</li>") }
+            w.write("</ul></details>")
+        }
         val photos = data.photos[pin.id].orEmpty()
         val crop = assets.crops[pin.id]
         if (crop != null || photos.isNotEmpty()) {
@@ -1033,6 +1133,7 @@ class ProjectExporter @Inject constructor(
             "dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;font-size:14px;margin:6px 0}dt{color:var(--mut)}dd{margin:0}" +
             ".row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:14px;margin-top:10px;align-items:start}figure{margin:0 0 10px}figure img{width:100%;border-radius:8px;display:block;cursor:zoom-in}figcaption{font-size:12px;color:var(--mut);margin-top:3px}" +
             ".tbl{overflow-x:auto;background:#fff;border-radius:12px}table{border-collapse:collapse;width:100%;font-size:14px}th{background:var(--brand);color:#fff;text-align:left;padding:8px}td{padding:7px 8px;border-top:1px solid var(--rule)}.num{text-align:right}td.num{font-weight:700}" +
+            ".hist{margin:8px 0;font-size:14px}.hist summary{cursor:pointer;color:var(--brand);font-weight:600}.hist ul{margin:6px 0;padding-left:18px}.hist li{margin:2px 0}" +
             ".pin.rfi{border-radius:5px}.obs.rfi .num{border-radius:6px}.qa h4{margin:10px 0 2px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--brand)}" +
             ".pending{margin:4px 0;color:#D93F3F;font-style:italic}td.late{color:#D93F3F;font-weight:700}td .badge{background:var(--c);white-space:nowrap}" +
             "footer{text-align:center;color:var(--mut);font-size:12px;padding:24px}" +

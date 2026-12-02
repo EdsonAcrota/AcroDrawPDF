@@ -62,6 +62,11 @@ import com.acrodraw.pdf.ui.components.PinMarker
 import com.acrodraw.pdf.ui.theme.StatusColors
 import com.acrodraw.pdf.ui.theme.label
 import com.acrodraw.pdf.data.db.rfiCode
+import com.acrodraw.pdf.data.db.PersonEntity
+import com.acrodraw.pdf.data.db.PinEventEntity
+import com.acrodraw.pdf.data.db.PinEventType
+import com.acrodraw.pdf.data.db.SpecialtyEntity
+import com.acrodraw.pdf.ui.components.PersonField
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material3.DatePicker
@@ -95,7 +100,16 @@ fun PinSheet(
     onAddPhotos: (List<Uri>, File?) -> Unit,
     onOpenPhoto: (Int) -> Unit,
     onFieldChange: (fieldId: String, value: String) -> Unit,
+    people: List<PersonEntity> = emptyList(),
+    specialties: List<SpecialtyEntity> = emptyList(),
+    /** Especialidad del plano: sus responsables salen primero en la lista. */
+    preferredSpecialty: String? = null,
+    events: List<PinEventEntity> = emptyList(),
+    onAddPerson: (String) -> Unit = {},
+    onAddEvent: (type: PinEventType, text: String, author: String, newStatus: PinStatus?) -> Unit = { _, _, _, _ -> },
+    onDeleteEvent: (PinEventEntity) -> Unit = {},
 ) {
+    var registering by remember { mutableStateOf(false) }
     var cameraFile by remember { mutableStateOf<File?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val f = cameraFile
@@ -189,12 +203,14 @@ fun PinSheet(
         )
 
         SectionLabel(if (rfi) "Responde" else "Responsable")
-        OutlinedTextField(
+        PersonField(
             value = assignee,
             onValueChange = { assignee = it; save { p -> p } },
-            placeholder = { Text(if (rfi) "Proyectista o especialista que debe responder" else "Quién debe levantar la observación") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+            people = people,
+            specialties = specialties,
+            placeholder = if (rfi) "Proyectista o especialista que debe responder" else "Quién debe levantar la observación",
+            preferredSpecialty = preferredSpecialty,
+            onAddToCatalog = onAddPerson,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
@@ -259,16 +275,40 @@ fun PinSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
+            PersonField(
                 value = answeredBy,
                 onValueChange = { answeredBy = it; save { p -> p } },
-                label = { Text("Respondido por") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                supportingText = pin.answeredAt?.let { at ->
-                    @Composable { Text("Respondida el " + Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().format(SHEET_DATE)) }
-                },
+                people = people,
+                specialties = specialties,
+                label = "Respondido por",
+                preferredSpecialty = preferredSpecialty,
+                onAddToCatalog = onAddPerson,
                 modifier = Modifier.fillMaxWidth(),
+            )
+            pin.answeredAt?.let { at ->
+                Text(
+                    "Respondida el " + Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().format(SHEET_DATE),
+                    Modifier.padding(start = 16.dp, top = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        SectionLabel("Historial")
+        PinHistory(pin = pin, events = events, onRegister = { registering = true }, onDelete = onDeleteEvent)
+        if (registering) {
+            EventDialog(
+                pin = withLocal(current),
+                people = people,
+                specialties = specialties,
+                preferredSpecialty = preferredSpecialty,
+                onAddPerson = onAddPerson,
+                onDismiss = { registering = false },
+                onSave = { type, text, author, status ->
+                    onAddEvent(type, text, author, status)
+                    registering = false
+                },
             )
         }
 

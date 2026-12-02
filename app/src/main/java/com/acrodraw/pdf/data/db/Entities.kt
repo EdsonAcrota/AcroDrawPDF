@@ -235,3 +235,84 @@ data class MeasurementEntity(
     val pinId: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
 )
+
+// ---------------------------------------------------------------- Catálogo de responsables
+
+/**
+ * Persona del proyecto: a quien se asigna una observación o quien responde una consulta.
+ * [specialtyId] apunta a una especialidad de primer nivel (Arquitectura, Estructuras…).
+ */
+@Entity(
+    tableName = "people",
+    foreignKeys = [ForeignKey(ProjectEntity::class, ["id"], ["projectId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("projectId")],
+)
+data class PersonEntity(
+    @PrimaryKey val id: String = newId(),
+    val projectId: String,
+    val name: String,
+    val company: String = "",
+    /** Cargo o rol: proyectista, supervisor, residente, contratista… */
+    val role: String = "",
+    val specialtyId: String? = null,
+    val email: String = "",
+    val phone: String = "",
+)
+
+// ---------------------------------------------------------------- Historial de cada pin
+
+enum class PinEventType {
+    /** Cambio de estado. */
+    STATUS,
+    /** Cambio de responsable. */
+    ASSIGNED,
+    /** Subsanación: quien la realiza cuenta lo que hizo. */
+    FIX,
+    /** Respuesta a una consulta (RFI). */
+    ANSWER,
+    /** Comentario o seguimiento. */
+    COMMENT,
+}
+
+@Entity(
+    tableName = "pin_events",
+    foreignKeys = [ForeignKey(PinEntity::class, ["id"], ["pinId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("pinId")],
+)
+data class PinEventEntity(
+    @PrimaryKey val id: String = newId(),
+    val pinId: String,
+    val type: PinEventType,
+    val text: String = "",
+    /** Quién lo hizo (subsanación, respuesta, comentario). */
+    val author: String = "",
+    /** Estado en que quedó la observación con este evento, si cambió. */
+    val status: PinStatus? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+// ---------------------------------------------------------------- Anotaciones sobre el plano
+
+enum class AnnotationType { CLOUD, ARROW, RECT, TEXT, PEN }
+
+/**
+ * Dibujo libre sobre una página. Los puntos van normalizados 0..1 como en las mediciones:
+ * nube, flecha y rectángulo usan dos (inicio y fin), el texto uno y el trazo los que haga falta.
+ */
+@Entity(
+    tableName = "annotations",
+    foreignKeys = [ForeignKey(DocumentEntity::class, ["id"], ["documentId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("documentId", "pageIndex")],
+)
+data class AnnotationEntity(
+    @PrimaryKey val id: String = newId(),
+    val documentId: String,
+    val pageIndex: Int,
+    val type: AnnotationType,
+    val points: String,
+    val text: String = "",
+    val colorArgb: Long = 0xFFD93F3FL,
+    /** Grosor relativo: 1 normal, 2 grueso. */
+    val weight: Float = 1f,
+    val createdAt: Long = System.currentTimeMillis(),
+)

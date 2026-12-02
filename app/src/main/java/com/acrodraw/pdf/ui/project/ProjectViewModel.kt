@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import com.acrodraw.pdf.data.export.ExportKind
+import com.acrodraw.pdf.data.db.PersonDao
+import com.acrodraw.pdf.data.db.PersonEntity
 import com.acrodraw.pdf.data.export.ProjectExporter
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -46,6 +48,7 @@ class ProjectViewModel @Inject constructor(
     private val importer: PdfImporter,
     private val documents: DocumentRepository,
     private val exporter: ProjectExporter,
+    private val personDao: PersonDao,
 ) : ViewModel() {
     private val projectId: String = checkNotNull(savedState["projectId"])
 
@@ -65,6 +68,24 @@ class ProjectViewModel @Inject constructor(
             .map { d -> DocumentSummary(d, byDoc[d.id].orEmpty().associate { it.status to it.n }) }
         buildFolderTree(specialties, summaries)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Catálogo de responsables del proyecto. */
+    val people = personDao.observeByProject(projectId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun newPerson(name: String, company: String, role: String, specialtyId: String?, email: String, phone: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            personDao.upsert(PersonEntity(projectId = projectId, name = name, company = company, role = role, specialtyId = specialtyId, email = email, phone = phone))
+        }
+    }
+
+    fun savePerson(person: PersonEntity) {
+        viewModelScope.launch { personDao.upsert(person) }
+    }
+
+    fun deletePerson(person: PersonEntity) {
+        viewModelScope.launch { personDao.delete(person) }
+    }
 
     /** Campos adicionales de los pines de este proyecto. */
     val fields = fieldDao.observeByProject(projectId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())

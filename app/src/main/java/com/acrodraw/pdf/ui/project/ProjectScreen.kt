@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.UnfoldLess
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.automirrored.outlined.ViewList
@@ -94,6 +95,8 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
     val tree by viewModel.tree.collectAsStateWithLifecycle()
     val fields by viewModel.fields.collectAsStateWithLifecycle()
     var showFields by remember { mutableStateOf(false) }
+    var showPeople by remember { mutableStateOf(false) }
+    val people by viewModel.people.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val pending by viewModel.pending.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -150,11 +153,24 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
                         IconButton(onClick = { dialog = ProjectDialog.EditFolder(null, null) }) {
                             Icon(Icons.Outlined.CreateNewFolder, "Nueva especialidad")
                         }
-                        IconButton(onClick = { showFields = true }) {
-                            Icon(Icons.Outlined.Tune, "Campos adicionales")
-                        }
                         IconButton(onClick = { showExport = true }) {
                             Icon(Icons.Outlined.IosShare, "Exportar informe")
+                        }
+                        Box {
+                            var more by remember { mutableStateOf(false) }
+                            IconButton(onClick = { more = true }) { Icon(Icons.Outlined.MoreVert, "Más opciones") }
+                            DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Responsables") },
+                                    leadingIcon = { Icon(Icons.Outlined.Groups, null) },
+                                    onClick = { more = false; showPeople = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Campos adicionales") },
+                                    leadingIcon = { Icon(Icons.Outlined.Tune, null) },
+                                    onClick = { more = false; showFields = true },
+                                )
+                            }
                         }
                     },
                 )
@@ -218,6 +234,17 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
                 }
             }
         }
+    }
+
+    if (showPeople) {
+        PeopleDialog(
+            people = people,
+            specialties = allFolders.map { it.first }.filter { it.parentId == null },
+            onSave = viewModel::savePerson,
+            onNew = viewModel::newPerson,
+            onDelete = viewModel::deletePerson,
+            onDismiss = { showPeople = false },
+        )
     }
 
     if (showFields) {

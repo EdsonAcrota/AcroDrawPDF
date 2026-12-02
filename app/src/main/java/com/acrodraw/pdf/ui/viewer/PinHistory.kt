@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.QuestionAnswer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -191,8 +192,16 @@ fun FixList(
     onDelete: (PinEventEntity) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        fixes.asReversed().forEach { e ->
-            BlockCard("Subsanación", FixColor) {
+        if (fixes.isEmpty()) {
+            Text(
+                "Todavía no se registra la subsanación. Aquí va quién la hizo, qué hizo y sus fotos o archivos.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        fixes.asReversed().forEachIndexed { i, e ->
+            if (i > 0) HorizontalDivider(color = FixColor.copy(alpha = 0.25f))
+            Column {
                 Row(verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f)) {
                         Text(

@@ -145,6 +145,24 @@ class ProjectViewModel @Inject constructor(
         }
     }
 
+    /** PDF de una especialidad (observaciones y/o RFI) para mandarlo a [to] (correos separados por coma). */
+    fun mailSpecialty(specialty: SpecialtyEntity, observations: Boolean, rfis: Boolean, pendingOnly: Boolean, to: List<String>) {
+        if (_exporting.value != null || (!observations && !rfis)) return
+        _exporting.value = "Preparando ${specialty.name}…"
+        viewModelScope.launch {
+            try {
+                val (file, subject, body) = exporter.exportForSpecialty(projectId, specialty.id, observations, rfis, pendingOnly) { _exporting.value = it }
+                _mail.send(Mail(file, to.filter { it.isNotBlank() }.joinToString(","), subject, body))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _messages.send("No se pudo preparar el PDF: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                _exporting.value = null
+            }
+        }
+    }
+
     /** Fila nueva y vacía en la tabla de responsables. */
     fun addEmptyPerson() {
         viewModelScope.launch { personDao.upsert(PersonEntity(projectId = projectId, name = "")) }

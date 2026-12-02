@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.UnfoldLess
 import androidx.compose.material.icons.outlined.UnfoldMore
@@ -96,6 +97,7 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
     val fields by viewModel.fields.collectAsStateWithLifecycle()
     var showFields by remember { mutableStateOf(false) }
     var showPeople by remember { mutableStateOf(false) }
+    var showSpecialtyMail by remember { mutableStateOf(false) }
     val people by viewModel.people.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val pending by viewModel.pending.collectAsStateWithLifecycle()
@@ -167,6 +169,11 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
                                     onClick = { more = false; showPeople = true },
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Enviar por especialidad") },
+                                    leadingIcon = { Icon(Icons.Outlined.Email, null) },
+                                    onClick = { more = false; showSpecialtyMail = true },
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Campos adicionales") },
                                     leadingIcon = { Icon(Icons.Outlined.Tune, null) },
                                     onClick = { more = false; showFields = true },
@@ -235,6 +242,15 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
                 }
             }
         }
+    }
+
+    if (showSpecialtyMail) {
+        SpecialtyMailDialog(
+            folders = allFolders.map { it.first },
+            people = people,
+            onDismiss = { showSpecialtyMail = false },
+            onSend = { s, obs, rfi, pending, to -> showSpecialtyMail = false; viewModel.mailSpecialty(s, obs, rfi, pending, to) },
+        )
     }
 
     if (showPeople) {

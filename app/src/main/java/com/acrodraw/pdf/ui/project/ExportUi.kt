@@ -109,6 +109,7 @@ fun sendMail(context: Context, file: File, to: String, subject: String, body: St
         .putExtra(Intent.EXTRA_SUBJECT, subject)
         .putExtra(Intent.EXTRA_TEXT, body)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    if (to.isNotBlank()) send.putExtra(Intent.EXTRA_EMAIL, arrayOf(to.trim()))
+    val emails = to.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+    if (emails.isNotEmpty()) send.putExtra(Intent.EXTRA_EMAIL, emails.toTypedArray())
     context.startActivity(Intent.createChooser(send, "Enviar por correo"))
 }

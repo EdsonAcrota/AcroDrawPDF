@@ -179,29 +179,31 @@ fun PinSheet(
             FilterChip(selected = rfi, onClick = { if (!rfi) onSetRfi(withLocal(current), true) }, label = { Text("RFI (consulta)") })
         }
 
-        SectionLabel("Estado")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PinStatus.entries.forEach { s ->
-                val color = StatusColors.of(s)
-                FilterChip(
-                    selected = pin.status == s,
-                    onClick = { save { p -> p.copy(status = s) } },
-                    label = { Text(s.label(rfi)) },
-                    leadingIcon = { Box(Modifier.size(10.dp).background(color, MaterialTheme.shapes.extraLarge)) },
-                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = color.copy(alpha = 0.18f)),
-                )
-            }
-        }
-
-        SectionLabel("Prioridad")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PinPriority.entries.forEach { p ->
-                FilterChip(selected = pin.priority == p, onClick = { save { it.copy(priority = p) } }, label = { Text(p.label()) })
-            }
-        }
-
+        // Todo lo de la observación o pregunta va en el recuadro rojo.
         Spacer(Modifier.height(20.dp))
         BlockCard(if (rfi) "Pregunta" else "Observación", AskColor) {
+            SectionLabel("Estado")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PinStatus.entries.forEach { s ->
+                    val color = StatusColors.of(s)
+                    FilterChip(
+                        selected = pin.status == s,
+                        onClick = { save { p -> p.copy(status = s) } },
+                        label = { Text(s.label(rfi)) },
+                        leadingIcon = { Box(Modifier.size(10.dp).background(color, MaterialTheme.shapes.extraLarge)) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = color.copy(alpha = 0.18f)),
+                    )
+                }
+            }
+
+            SectionLabel("Prioridad")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PinPriority.entries.forEach { p ->
+                    FilterChip(selected = pin.priority == p, onClick = { save { it.copy(priority = p) } }, label = { Text(p.label()) })
+                }
+            }
+
+            SectionLabel(if (rfi) "Consulta" else "Descripción")
             OutlinedTextField(
                 value = note,
                 onValueChange = { note = it; save { p -> p } },
@@ -211,72 +213,125 @@ fun PinSheet(
                 minLines = 3,
                 modifier = Modifier.fillMaxWidth(),
             )
-        }
 
-        SectionLabel(if (rfi) "Responde" else "Responsable")
-        PersonField(
-            value = assignee,
-            onValueChange = { assignee = it; save { p -> p } },
-            people = people,
-            specialties = specialties,
-            placeholder = if (rfi) "Proyectista o especialista que debe responder" else "Quién debe levantar la observación",
-            preferredSpecialty = preferredSpecialty,
-            onAddToCatalog = onAddPerson,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
-        val due = pin.dueDate?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
-        val dueOpen = pin.status == PinStatus.OPEN || pin.status == PinStatus.IN_PROGRESS
-        val dueText: String? = due?.takeIf { dueOpen }?.let { d ->
-            val days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.now(), d)
-            if (days < 0) "Vencida hace ${-days} días" else if (days == 0L) "Vence hoy" else "Faltan $days días"
-        }
-        OutlinedTextField(
-            value = due?.format(SHEET_DATE).orEmpty(),
-            onValueChange = {},
-            readOnly = true,
-            label = { Text("Fecha límite") },
-            trailingIcon = {
-                Row {
-                    if (due != null) IconButton(onClick = { save { p -> p.copy(dueDate = null) } }) { Icon(Icons.Outlined.Clear, "Quitar fecha") }
-                    IconButton(onClick = { pickingDue = true }) { Icon(Icons.Outlined.CalendarMonth, "Elegir fecha") }
-                }
-            },
-            supportingText = if (dueText != null) {
-                { Text(dueText) }
-            } else null,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (pickingDue) {
-            val state = rememberDatePickerState(
-                initialSelectedDateMillis = (due ?: LocalDate.now()).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            SectionLabel(if (rfi) "Responde" else "Responsable")
+            PersonField(
+                value = assignee,
+                onValueChange = { assignee = it; save { p -> p } },
+                people = people,
+                specialties = specialties,
+                placeholder = if (rfi) "Proyectista o especialista que debe responder" else "Quién debe levantar la observación",
+                preferredSpecialty = preferredSpecialty,
+                onAddToCatalog = onAddPerson,
+                modifier = Modifier.fillMaxWidth(),
             )
-            DatePickerDialog(
-                onDismissRequest = { pickingDue = false },
-                confirmButton = {
-                    TextButton(onClick = {
-                        state.selectedDateMillis?.let { ms ->
-                            val day = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
-                            save { p -> p.copy(dueDate = day.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()) }
-                        }
-                        pickingDue = false
-                    }) { Text("Aceptar") }
+            Spacer(Modifier.height(8.dp))
+            val due = pin.dueDate?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+            val dueOpen = pin.status == PinStatus.OPEN || pin.status == PinStatus.IN_PROGRESS
+            val dueText: String? = due?.takeIf { dueOpen }?.let { d ->
+                val days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.now(), d)
+                if (days < 0) "Vencida hace ${-days} días" else if (days == 0L) "Vence hoy" else "Faltan $days días"
+            }
+            OutlinedTextField(
+                value = due?.format(SHEET_DATE).orEmpty(),
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Fecha límite") },
+                trailingIcon = {
+                    Row {
+                        if (due != null) IconButton(onClick = { save { p -> p.copy(dueDate = null) } }) { Icon(Icons.Outlined.Clear, "Quitar fecha") }
+                        IconButton(onClick = { pickingDue = true }) { Icon(Icons.Outlined.CalendarMonth, "Elegir fecha") }
+                    }
                 },
-                dismissButton = { TextButton(onClick = { pickingDue = false }) { Text("Cancelar") } },
-            ) { DatePicker(state) }
-        }
+                supportingText = if (dueText != null) {
+                    { Text(dueText) }
+                } else null,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (pickingDue) {
+                val state = rememberDatePickerState(
+                    initialSelectedDateMillis = (due ?: LocalDate.now()).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+                )
+                DatePickerDialog(
+                    onDismissRequest = { pickingDue = false },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            state.selectedDateMillis?.let { ms ->
+                                val day = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
+                                save { p -> p.copy(dueDate = day.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()) }
+                            }
+                            pickingDue = false
+                        }) { Text("Aceptar") }
+                    },
+                    dismissButton = { TextButton(onClick = { pickingDue = false }) { Text("Cancelar") } },
+                ) { DatePicker(state) }
+            }
 
-        if (onMail != null) {
-            Spacer(Modifier.height(4.dp))
-            OutlinedButton(onClick = onMail, enabled = assignee.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Outlined.Email, null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (assignee.isBlank()) "Asigna un responsable para enviarle esta observación" else "Enviar por correo a ${assignee.trim()}", maxLines = 1)
+            if (onMail != null) {
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(onClick = onMail, enabled = assignee.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Outlined.Email, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (assignee.isBlank()) "Asigna un responsable para enviarle esta observación" else "Enviar por correo a ${assignee.trim()}", maxLines = 1)
+                }
+            }
+
+            SectionLabel(if (photos.isEmpty()) "Fotos" else "Fotos (${photos.size})")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = {
+                        val (file, uri) = newCameraTarget()
+                        cameraFile = file
+                        camera.launch(uri)
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Outlined.PhotoCamera, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Tomar foto")
+                }
+                OutlinedButton(
+                    onClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Outlined.PhotoLibrary, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Galería")
+                }
+            }
+            if (photos.isNotEmpty() || addingPhoto) {
+                Spacer(Modifier.height(12.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(photos, key = { _, p -> p.id }) { i, photo ->
+                        PhotoThumb(photo, Modifier.size(104.dp).clip(MaterialTheme.shapes.medium).clickable { onOpenPhoto(i) })
+                    }
+                    if (addingPhoto) item {
+                        Box(Modifier.size(104.dp).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainerHighest), Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(28.dp))
+                        }
+                    }
+                }
+            }
+
+            if (fields.isNotEmpty()) {
+                SectionLabel("Campos adicionales")
+                fields.forEach { field ->
+                    CustomFieldInput(pin.id, field, values[field.id].orEmpty()) { onFieldChange(field.id, it) }
+                    Spacer(Modifier.height(8.dp))
+                }
+            } else {
+                Text(
+                    "Puedes definir campos adicionales (partida, contratista…) en el menú del proyecto.",
+                    Modifier.padding(top = 16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
+        // Respuesta o subsanación en el recuadro verde.
+        Spacer(Modifier.height(16.dp))
         if (rfi) {
-            Spacer(Modifier.height(20.dp))
             BlockCard("Respuesta", if (answer.isBlank()) MaterialTheme.colorScheme.outline else FixColor) {
             OutlinedTextField(
                 value = answer,
@@ -322,17 +377,16 @@ fun PinSheet(
                 )
             }
             }
-        }
-
-        if (!rfi) {
-            SectionLabel("Subsanación")
-            FixList(
-                pin = pin,
-                fixes = events.filter { it.type == PinEventType.FIX },
-                attachments = attachments,
-                onRegister = { registering = PinEventType.FIX },
-                onDelete = onDeleteEvent,
-            )
+        } else {
+            BlockCard("Subsanación", FixColor) {
+                FixList(
+                    pin = pin,
+                    fixes = events.filter { it.type == PinEventType.FIX },
+                    attachments = attachments,
+                    onRegister = { registering = PinEventType.FIX },
+                    onDelete = onDeleteEvent,
+                )
+            }
         }
 
         SectionLabel("Historial")
@@ -352,58 +406,6 @@ fun PinSheet(
                     onAddEvent(type, text, author, status, files)
                     registering = null
                 },
-            )
-        }
-
-        SectionLabel(if (photos.isEmpty()) "Fotos" else "Fotos (${photos.size})")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(
-                onClick = {
-                    val (file, uri) = newCameraTarget()
-                    cameraFile = file
-                    camera.launch(uri)
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.Outlined.PhotoCamera, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Tomar foto")
-            }
-            OutlinedButton(
-                onClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.Outlined.PhotoLibrary, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Galería")
-            }
-        }
-        if (photos.isNotEmpty() || addingPhoto) {
-            Spacer(Modifier.height(12.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                itemsIndexed(photos, key = { _, p -> p.id }) { i, photo ->
-                    PhotoThumb(photo, Modifier.size(104.dp).clip(MaterialTheme.shapes.medium).clickable { onOpenPhoto(i) })
-                }
-                if (addingPhoto) item {
-                    Box(Modifier.size(104.dp).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainerHighest), Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(28.dp))
-                    }
-                }
-            }
-        }
-
-        if (fields.isNotEmpty()) {
-            SectionLabel("Campos adicionales")
-            fields.forEach { field ->
-                CustomFieldInput(pin.id, field, values[field.id].orEmpty()) { onFieldChange(field.id, it) }
-                Spacer(Modifier.height(8.dp))
-            }
-        } else {
-            Text(
-                "Puedes definir campos adicionales (partida, contratista…) en el menú del proyecto.",
-                Modifier.padding(top = 16.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Spacer(Modifier.height(8.dp))

@@ -61,13 +61,26 @@ import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.ui.components.PinMarker
 import com.acrodraw.pdf.ui.theme.StatusColors
 import com.acrodraw.pdf.ui.theme.label
+import com.acrodraw.pdf.data.db.rfiCode
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
 
 /**
  * Panel de la observación. Todo se guarda al escribir, sin botón "Guardar".
  * Los textos se editan en estado local para que el cursor no salte mientras Room guarda.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun PinSheet(
     pin: PinEntity,
@@ -76,6 +89,7 @@ fun PinSheet(
     values: Map<String, String>,
     addingPhoto: Boolean,
     onChange: (PinEntity) -> Unit,
+    onSetRfi: (PinEntity, Boolean) -> Unit,
     onDelete: () -> Unit,
     newCameraTarget: () -> Pair<File, Uri>,
     onAddPhotos: (List<Uri>, File?) -> Unit,
@@ -94,8 +108,20 @@ fun PinSheet(
     val current by rememberUpdatedState(pin)
     var title by remember(pin.id) { mutableStateOf(pin.title) }
     var note by remember(pin.id) { mutableStateOf(pin.note) }
+    var assignee by remember(pin.id) { mutableStateOf(pin.assignee) }
+    var answer by remember(pin.id) { mutableStateOf(pin.answer.orEmpty()) }
+    var answeredBy by remember(pin.id) { mutableStateOf(pin.answeredBy.orEmpty()) }
+    var pickingDue by remember { mutableStateOf(false) }
     // Siempre guarda los textos locales, por si Room aún no devolvió la última tecla.
-    fun save(change: (PinEntity) -> PinEntity) = onChange(change(current).copy(title = title, note = note))
+    fun withLocal(p: PinEntity) = p.copy(
+        title = title,
+        note = note,
+        assignee = assignee,
+        answer = answer.ifBlank { null },
+        answeredBy = answeredBy.ifBlank { null },
+    )
+    fun save(change: (PinEntity) -> PinEntity) = onChange(withLocal(change(current)))
+    val rfi = pin.isRfi
 
     Column(
         Modifier
@@ -106,12 +132,13 @@ fun PinSheet(
             .padding(bottom = 16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PinMarker(pin.number, pin.status, selected = false, size = 40.dp)
+            PinMarker(if (rfi) pin.rfiNumber ?: pin.number else pin.number, pin.status, selected = false, size = 40.dp, rfi = rfi)
             Spacer(Modifier.width(12.dp))
             TextField(
                 value = title,
                 onValueChange = { title = it; save { p -> p } },
-                placeholder = { Text("Título de la observación") },
+                label = pin.rfiCode?.let { code -> @Composable { Text(code) } },
+                placeholder = { Text(if (rfi) "Asunto de la consulta" else "Título de la observación") },
                 textStyle = MaterialTheme.typography.titleLarge,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -124,6 +151,12 @@ fun PinSheet(
             IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "Eliminar observación") }
         }
 
+        SectionLabel("Tipo")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !rfi, onClick = { if (rfi) onSetRfi(withLocal(current), false) }, label = { Text("Observación") })
+            FilterChip(selected = rfi, onClick = { if (!rfi) onSetRfi(withLocal(current), true) }, label = { Text("RFI (consulta)") })
+        }
+
         SectionLabel("Estado")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PinStatus.entries.forEach { s ->
@@ -131,7 +164,7 @@ fun PinSheet(
                 FilterChip(
                     selected = pin.status == s,
                     onClick = { save { p -> p.copy(status = s) } },
-                    label = { Text(s.label()) },
+                    label = { Text(s.label(rfi)) },
                     leadingIcon = { Box(Modifier.size(10.dp).background(color, MaterialTheme.shapes.extraLarge)) },
                     colors = FilterChipDefaults.filterChipColors(selectedContainerColor = color.copy(alpha = 0.18f)),
                 )
@@ -145,15 +178,96 @@ fun PinSheet(
             }
         }
 
-        SectionLabel("Observación")
+        SectionLabel(if (rfi) "Pregunta" else "Observación")
         OutlinedTextField(
             value = note,
             onValueChange = { note = it; save { p -> p } },
-            placeholder = { Text("Describe lo observado, ubicación, medidas…") },
+            placeholder = { Text(if (rfi) "¿Qué se necesita aclarar? Cita planos, ejes o especificaciones…" else "Describe lo observado, ubicación, medidas…") },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             minLines = 3,
             modifier = Modifier.fillMaxWidth(),
         )
+
+        SectionLabel(if (rfi) "Responde" else "Responsable")
+        OutlinedTextField(
+            value = assignee,
+            onValueChange = { assignee = it; save { p -> p } },
+            placeholder = { Text(if (rfi) "Proyectista o especialista que debe responder" else "Quién debe levantar la observación") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        val due = pin.dueDate?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+        OutlinedTextField(
+            value = due?.format(SHEET_DATE).orEmpty(),
+            onValueChange = {},
+            readOnly = true,
+            label = { Text("Fecha límite") },
+            trailingIcon = {
+                Row {
+                    if (due != null) IconButton(onClick = { save { p -> p.copy(dueDate = null) } }) { Icon(Icons.Outlined.Clear, "Quitar fecha") }
+                    IconButton(onClick = { pickingDue = true }) { Icon(Icons.Outlined.CalendarMonth, "Elegir fecha") }
+                }
+            },
+            supportingText = due?.let { d ->
+                val days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.now(), d)
+                val open = pin.status == PinStatus.OPEN || pin.status == PinStatus.IN_PROGRESS
+                if (open) @Composable { Text(if (days < 0) "Vencida hace ${-days} días" else if (days == 0L) "Vence hoy" else "Faltan $days días") } else null
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (pickingDue) {
+            val state = rememberDatePickerState(
+                initialSelectedDateMillis = (due ?: LocalDate.now()).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            )
+            DatePickerDialog(
+                onDismissRequest = { pickingDue = false },
+                confirmButton = {
+                    TextButton(onClick = {
+                        state.selectedDateMillis?.let { ms ->
+                            val day = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
+                            save { p -> p.copy(dueDate = day.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()) }
+                        }
+                        pickingDue = false
+                    }) { Text("Aceptar") }
+                },
+                dismissButton = { TextButton(onClick = { pickingDue = false }) { Text("Cancelar") } },
+            ) { DatePicker(state) }
+        }
+
+        if (rfi) {
+            SectionLabel("Respuesta")
+            OutlinedTextField(
+                value = answer,
+                onValueChange = { text ->
+                    val first = answer.isBlank() && text.isNotBlank()
+                    answer = text
+                    save { p ->
+                        if (first && p.answeredAt == null) {
+                            // Primera respuesta: se fecha y, si estaba sin respuesta, pasa a Respondida.
+                            p.copy(answeredAt = System.currentTimeMillis(), status = if (p.status == PinStatus.OPEN) PinStatus.RESOLVED else p.status)
+                        } else if (text.isBlank()) p.copy(answeredAt = null) else p
+                    }
+                },
+                placeholder = { Text("Respuesta del proyectista") },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                minLines = 3,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = answeredBy,
+                onValueChange = { answeredBy = it; save { p -> p } },
+                label = { Text("Respondido por") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                supportingText = pin.answeredAt?.let { at ->
+                    @Composable { Text("Respondida el " + Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().format(SHEET_DATE)) }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
 
         SectionLabel(if (photos.isEmpty()) "Fotos" else "Fotos (${photos.size})")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -209,6 +323,8 @@ fun PinSheet(
         Spacer(Modifier.height(8.dp))
     }
 }
+
+private val SHEET_DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy")
 
 @Composable
 private fun SectionLabel(text: String) {

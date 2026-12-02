@@ -37,7 +37,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
 
-enum class ExportKind(val label: String) { PDF("Informe PDF"), HTML("Informe HTML"), EXCEL("Excel"), ZIP("Paquete ZIP") }
+enum class ExportKind(val label: String) { PDF("Informe PDF"), RFI("Informe de RFI"), HTML("Informe HTML"), EXCEL("Excel"), ZIP("Paquete ZIP") }
 
 /** Todo lo de un proyecto, leído de una vez y ordenado como el árbol de carpetas. */
 class ExportData(
@@ -65,6 +65,20 @@ class ExportData(
     }
 
     val pinCount get() = pins.values.sumOf { it.size }
+
+    /** true si es el informe solo de RFI. */
+    var rfiOnly = false
+        private set
+
+    val rfis: List<Pair<DocumentEntity, PinEntity>>
+        get() = documents.flatMap { d -> pins[d.id].orEmpty().filter { it.isRfi }.map { d to it } }.sortedBy { it.second.rfiNumber ?: Int.MAX_VALUE }
+
+    /** Copia con solo los RFI y sin mediciones, para el informe de RFI. */
+    fun onlyRfi() = ExportData(
+        project, folders, documents, pages,
+        pins.mapValues { (_, v) -> v.filter { it.isRfi } }.filterValues { it.isNotEmpty() },
+        photos, fields, values, scales, emptyMap(),
+    ).also { it.rfiOnly = true }
     val measurementCount get() = measurements.values.sumOf { it.size }
 }
 
@@ -89,6 +103,7 @@ class ProjectExporter @Inject constructor(
         val base = "${safeName(data.project.name)}_${LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE)}"
         when (kind) {
             ExportKind.PDF -> File(dir, "$base.pdf").also { writePdf(data, it, progress) }
+            ExportKind.RFI -> File(dir, "${base}_RFI.pdf").also { writePdf(data.onlyRfi(), it, progress) }
             ExportKind.HTML -> File(dir, "$base.html").also { file ->
                 withAssets(data, dir, planImages = true, progress) { assets -> writeHtml(data, assets, file, progress) }
             }
@@ -188,14 +203,17 @@ class ProjectExporter @Inject constructor(
         val cy = (py - y).toFloat()
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         paint.color = android.graphics.Color.WHITE
-        canvas.drawCircle(cx, cy, r * 1.18f, paint)
+        if (pin.isRfi) canvas.drawRect(cx - r * 1.18f, cy - r * 1.18f, cx + r * 1.18f, cy + r * 1.18f, paint)
+        else canvas.drawCircle(cx, cy, r * 1.18f, paint)
         paint.color = statusColor(pin.status)
-        canvas.drawCircle(cx, cy, r, paint)
+        if (pin.isRfi) canvas.drawRect(cx - r, cy - r, cx + r, cy + r, paint)
+        else canvas.drawCircle(cx, cy, r, paint)
         paint.color = android.graphics.Color.WHITE
         paint.textAlign = android.graphics.Paint.Align.CENTER
         paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
-        paint.textSize = r * (if (pin.number > 99) 0.85f else 1.1f)
-        canvas.drawText(pin.number.toString(), cx, cy + paint.textSize * 0.36f, paint)
+        val n = shownNumber(pin)
+        paint.textSize = r * (if (n > 99) 0.85f else 1.1f)
+        canvas.drawText(n.toString(), cx, cy + paint.textSize * 0.36f, paint)
         try { jpeg(out, 85) } finally { out.recycle() }
     }.getOrNull()
 
@@ -238,7 +256,7 @@ class ProjectExporter @Inject constructor(
     private suspend fun writePdf(data: ExportData, file: File, progress: (String) -> Unit) {
         file.outputStream().buffered(64 * 1024).use { os ->
             val pdf = PdfWriter(os)
-            val footer = data.project.name
+            val footer = data.project.name + if (data.rfiOnly) " · Registro de RFI" else " · Informe de observaciones"
             val flow = Flow(pdf, footer)
             cover(pdf, data, footer)
             val withContent = data.documents.filter { d -> data.pins[d.id].orEmpty().isNotEmpty() || data.measurements[d.id].orEmpty().isNotEmpty() }
@@ -251,7 +269,7 @@ class ProjectExporter @Inject constructor(
                 try {
                     for (pageIndex in pageIndices) {
                         val page = data.pages[doc.id to pageIndex] ?: continue
-                        val pagePins = pins.filter { it.pageIndex == pageIndex }.sortedBy { it.number }
+                        val pagePins = pins.filter { it.pageIndex == pageIndex }.sortedWith(compareBy({ it.isRfi }, { if (it.isRfi) it.rfiNumber ?: 0 else it.number }))
                         val pageMeasures = measures.filter { it.pageIndex == pageIndex }
                         flow.finish()
                         val bitmap = planBitmap(renderer, doc, page)
@@ -267,9 +285,10 @@ class ProjectExporter @Inject constructor(
                 }
             }
             measurementTable(flow, data)
+            rfiTable(flow, data)
             flow.finish()
             if (pdf.pageCount == 0) cover(pdf, data, footer)
-            pdf.close("Informe · ${data.project.name}")
+            pdf.close((if (data.rfiOnly) "Registro de RFI · " else "Informe · ") + data.project.name)
         }
     }
 
@@ -291,14 +310,14 @@ class ProjectExporter @Inject constructor(
 
     private fun drawFooter(p: PdfWriter.Page, footer: String, number: Int) {
         p.line(margin, p.height - 26f, p.width - margin, p.height - 26f, rule)
-        p.text(margin, p.height - 14f, 7.5f, "$footer · Informe de observaciones", muted)
+        p.text(margin, p.height - 14f, 7.5f, footer, muted)
         val label = "Página $number"
         p.text(p.width - margin - TextMetrics.width(label, 7.5f), p.height - 14f, 7.5f, label, muted)
     }
 
     private fun cover(pdf: PdfWriter, data: ExportData, footer: String) = pdf.page(pageW, pageH) {
         fillRect(0f, 0f, width, 210f, brand)
-        text(margin, 80f, 11f, "INFORME DE OBSERVACIONES", 0xFFBFD3F0.toInt(), bold = true)
+        text(margin, 80f, 11f, if (data.rfiOnly) "REGISTRO DE RFI (SOLICITUDES DE INFORMACIÓN)" else "INFORME DE OBSERVACIONES", 0xFFBFD3F0.toInt(), bold = true)
         var y = 118f
         TextMetrics.wrap(data.project.name, 26f, width - 2 * margin, bold = true).take(2).forEach {
             text(margin, y, 26f, it, 0xFFFFFFFF.toInt(), bold = true); y += 30f
@@ -315,11 +334,17 @@ class ProjectExporter @Inject constructor(
         text(margin, y, 12f, "Resumen", ink, bold = true)
         y += 12f
         val all = data.pins.values.flatten()
-        val stats = listOf(
+        val now = System.currentTimeMillis()
+        val stats = if (data.rfiOnly) listOf(
+            "RFI" to all.size.toString(),
+            "Sin respuesta" to all.count { it.status == PinStatus.OPEN || it.status == PinStatus.IN_PROGRESS }.toString(),
+            "Respondidas" to all.count { it.status == PinStatus.RESOLVED }.toString(),
+            "Vencidas" to all.count { (it.status == PinStatus.OPEN || it.status == PinStatus.IN_PROGRESS) && (it.dueDate ?: Long.MAX_VALUE) < now }.toString(),
+        ) else listOf(
             "Planos" to data.documents.size.toString(),
-            "Observaciones" to all.size.toString(),
+            "Observaciones" to all.count { !it.isRfi }.toString(),
+            "RFI" to all.count { it.isRfi }.toString(),
             "Mediciones" to data.measurementCount.toString(),
-            "Fotos" to data.photos.values.sumOf { it.size }.toString(),
         )
         val boxW = (width - 2 * margin - 3 * 10f) / 4
         stats.forEachIndexed { i, (label, value) ->
@@ -332,7 +357,7 @@ class ProjectExporter @Inject constructor(
         PinStatus.entries.forEach { s ->
             val n = all.count { it.status == s }
             circle(margin + 5f, y - 3f, 4f, statusColor(s))
-            text(margin + 16f, y, 10f, "${s.label()}: $n", ink)
+            text(margin + 16f, y, 10f, "${s.label(data.rfiOnly)}: $n", ink)
             y += 16f
         }
 
@@ -342,6 +367,7 @@ class ProjectExporter @Inject constructor(
         line(margin, y, width - margin, y, rule)
         y += 14f
         for (doc in data.documents) {
+            if (data.rfiOnly && data.pins[doc.id].isNullOrEmpty()) continue
             if (y > height - 60f) break
             val pins = data.pins[doc.id].orEmpty()
             val open = pins.count { it.status == PinStatus.OPEN || it.status == PinStatus.IN_PROGRESS }
@@ -412,14 +438,26 @@ class ProjectExporter @Inject constructor(
                 text(lx + 11f, ly, 7.5f, s.label(), muted)
                 lx += 16f + TextMetrics.width(s.label(), 7.5f)
             }
+            if (pins.any { it.isRfi }) {
+                fillRect(lx, ly - 7f, 8f, 8f, muted)
+                text(lx + 11f, ly, 7.5f, "Marca cuadrada = RFI", muted)
+            }
             drawFooter(this, footer, pdf.pageCount + 1)
         }
     }
 
+    private fun shownNumber(pin: PinEntity) = if (pin.isRfi) pin.rfiNumber ?: pin.number else pin.number
+
     private fun marker(p: PdfWriter.Page, pin: PinEntity, x: Float, y: Float, r: Float = 7f) {
-        p.circle(x, y, r, statusColor(pin.status), stroke = 0xFFFFFFFF.toInt(), lineWidth = 1.2f)
-        val size = if (pin.number > 99) r * 0.85f else r * 1.05f
-        p.textCentered(x, y + size * 0.36f, size, pin.number.toString(), 0xFFFFFFFF.toInt(), bold = true)
+        if (pin.isRfi) {
+            p.fillRect(x - r - 1.2f, y - r - 1.2f, 2 * r + 2.4f, 2 * r + 2.4f, 0xFFFFFFFF.toInt())
+            p.fillRect(x - r, y - r, 2 * r, 2 * r, statusColor(pin.status))
+        } else {
+            p.circle(x, y, r, statusColor(pin.status), stroke = 0xFFFFFFFF.toInt(), lineWidth = 1.2f)
+        }
+        val n = shownNumber(pin)
+        val size = if (n > 99) r * 0.85f else r * 1.05f
+        p.textCentered(x, y + size * 0.36f, size, n.toString(), 0xFFFFFFFF.toInt(), bold = true)
     }
 
     private fun drawMeasurement(p: PdfWriter.Page, m: MeasurementEntity, ix: Float, iy: Float, iw: Float, ih: Float) {
@@ -482,12 +520,16 @@ class ProjectExporter @Inject constructor(
      */
     private fun pinBlock(flow: Flow, data: ExportData, doc: DocumentEntity, page: PageEntity, pin: PinEntity, plan: Bitmap?) {
         val contentW = pageW - 2 * margin
-        val title = pin.title.ifBlank { "Observación ${pin.number}" }
+        val title = pinTitle(pin)
         val metaLines = TextMetrics.wrap(pinMeta(doc, page, pin), 8f, contentW)
         val noteLines = if (pin.note.isBlank()) emptyList() else TextMetrics.wrap(pin.note, 9.5f, contentW).take(45)
+        val answerLines = if (!pin.isRfi) emptyList()
+        else TextMetrics.wrap(pin.answer?.takeIf { it.isNotBlank() } ?: "Sin respuesta todavía.", 9.5f, contentW).take(45)
+        val answerMeta = if (pin.isRfi) answerMeta(pin) else null
         val fieldLines = pinFields(data, pin).flatMap { (k, v) -> TextMetrics.wrap("$k: $v", 9f, contentW) }
         val headH = 22f + metaLines.size * 10.5f + 4f
-        val textH = noteLines.size * 12.5f + (if (fieldLines.isEmpty()) 0f else 4f + fieldLines.size * 11.5f)
+        val labelsH = if (pin.isRfi) 2 * 13f + (if (answerMeta != null) 11f else 0f) + 6f else 0f
+        val textH = (noteLines.size + answerLines.size) * 12.5f + labelsH + (if (fieldLines.isEmpty()) 0f else 4f + fieldLines.size * 11.5f)
 
         val leftW = 230f
         val gap = 14f
@@ -498,7 +540,7 @@ class ProjectExporter @Inject constructor(
         var p = flow.ensure(headH + textH + locH + 16f)
         var y = flow.y
         marker(p, pin, margin + 9f, y + 8f, 9f)
-        val status = pin.status.label()
+        val status = pin.status.label(pin.isRfi)
         val sw = TextMetrics.width(status, 8f, true) + 12f
         p.fillRect(pageW - margin - sw, y + 1f, sw, 14f, statusColor(pin.status))
         p.text(pageW - margin - sw + 6f, y + 11f, 8f, status, 0xFFFFFFFF.toInt(), bold = true)
@@ -506,7 +548,14 @@ class ProjectExporter @Inject constructor(
         y += 22f
         metaLines.forEach { p.text(margin, y + 7f, 8f, it, muted); y += 10.5f }
         y += 4f
+        if (pin.isRfi) { p.text(margin, y + 9f, 8f, "PREGUNTA", brand, bold = true); y += 13f }
         noteLines.forEach { p.text(margin, y + 9f, 9.5f, it, ink); y += 12.5f }
+        if (pin.isRfi) {
+            y += 6f
+            p.text(margin, y + 9f, 8f, "RESPUESTA", brand, bold = true); y += 13f
+            answerLines.forEach { p.text(margin, y + 9f, 9.5f, it, if (pin.answer.isNullOrBlank()) muted else ink); y += 12.5f }
+            answerMeta?.let { p.text(margin, y + 8f, 8f, it, muted); y += 11f }
+        }
         if (fieldLines.isNotEmpty()) {
             y += 4f
             fieldLines.forEach { p.text(margin, y + 9f, 9f, it, muted); y += 11.5f }
@@ -591,6 +640,58 @@ class ProjectExporter @Inject constructor(
         }
     }.getOrNull()
 
+    private fun pinTitle(pin: PinEntity): String {
+        val t = pin.title.ifBlank { if (pin.isRfi) "Consulta" else "Observación ${pin.number}" }
+        return pin.rfiCode?.let { "$it · $t" } ?: t
+    }
+
+    private fun answerMeta(pin: PinEntity): String? = listOfNotNull(
+        pin.answeredBy?.takeIf { it.isNotBlank() }?.let { "Respondido por $it" },
+        pin.answeredAt?.let { "el ${dateOf(it)}" },
+    ).joinToString(" ").ifBlank { null }
+
+    /** Días que estuvo (o lleva) abierta una consulta. */
+    private fun daysOpen(pin: PinEntity): Long {
+        val end = pin.answeredAt ?: System.currentTimeMillis()
+        return ((end - pin.createdAt) / 86_400_000L).coerceAtLeast(0)
+    }
+
+    private fun rfiTable(flow: Flow, data: ExportData) {
+        val rows = data.rfis
+        if (rows.isEmpty()) return
+        flow.finish()
+        var p = flow.ensure(40f)
+        p.text(margin, flow.y + 14f, 14f, "Registro de RFI", ink, bold = true)
+        flow.y += 26f
+        val cols = listOf(margin, margin + 52f, margin + 200f, margin + 290f, margin + 345f, margin + 405f)
+        val heads = listOf("RFI", "Asunto / pregunta", "Plano", "Responde", "Vence", "Estado")
+        fun header(page: PdfWriter.Page) {
+            page.fillRect(margin, flow.y, pageW - 2 * margin, 16f, brand)
+            heads.forEachIndexed { i, h -> page.text(cols[i] + 4f, flow.y + 11f, 8f, h, 0xFFFFFFFF.toInt(), bold = true) }
+            flow.y += 16f
+        }
+        header(p)
+        rows.forEachIndexed { i, (doc, pin) ->
+            val subject = TextMetrics.wrap(pin.title.ifBlank { pin.note }.ifBlank { "—" }, 7.5f, 140f).take(3)
+            val rowH = maxOf(16f, subject.size * 9.5f + 6f)
+            val before = flow.page
+            p = flow.ensure(rowH)
+            if (p !== before) header(p)
+            if (i % 2 == 1) p.fillRect(margin, flow.y, pageW - 2 * margin, rowH, 0xFFF4F6F9.toInt())
+            val by = flow.y + 10.5f
+            p.text(cols[0] + 4f, by, 8f, pin.rfiCode ?: "", ink, bold = true)
+            subject.forEachIndexed { k, l -> p.text(cols[1] + 4f, by + k * 9.5f, 7.5f, l, ink) }
+            p.text(cols[2] + 4f, by, 7.5f, ellipsize(doc.name, 7.5f, 84f), ink)
+            p.text(cols[3] + 4f, by, 7.5f, ellipsize(pin.assignee, 7.5f, 50f), ink)
+            val overdue = (pin.status == PinStatus.OPEN || pin.status == PinStatus.IN_PROGRESS) && (pin.dueDate ?: Long.MAX_VALUE) < System.currentTimeMillis()
+            p.text(cols[4] + 4f, by, 7.5f, pin.dueDate?.let { dateOf(it) } ?: "—", if (overdue) 0xFFD93F3F.toInt() else ink, bold = overdue)
+            val st = pin.status.label(true)
+            p.fillRect(cols[5] + 4f, flow.y + 3f, TextMetrics.width(st, 7f, true) + 8f, 10f, statusColor(pin.status))
+            p.text(cols[5] + 8f, flow.y + 10.5f, 7f, st, 0xFFFFFFFF.toInt(), bold = true)
+            flow.y += rowH
+        }
+    }
+
     private fun measurementTable(flow: Flow, data: ExportData) {
         val rows = data.documents.flatMap { d -> data.measurements[d.id].orEmpty().map { d to it } }
         if (rows.isEmpty()) return
@@ -631,7 +732,7 @@ class ProjectExporter @Inject constructor(
         val photoRows = mutableListOf<List<Cell>>()
         val measureRows = mutableListOf<List<Cell>>()
         val planRows = mutableListOf<List<Cell>>()
-        val textCols = 10 + fields.size
+        val textCols = 12 + fields.size
         val imgH = 136
         data.documents.forEach { doc ->
             val folder = data.folderPath(doc)
@@ -640,9 +741,10 @@ class ProjectExporter @Inject constructor(
                 val photos = data.photos[pin.id].orEmpty()
                 val row = obsRows.size + 1
                 obsRows += listOf(
-                    cell(pin.number), cell(doc.name), cell(folder), cell(pin.pageIndex + 1),
-                    cell(pin.title), cell(pin.status.label()), cell(pin.priority.label()), cell(pin.assignee),
-                    cell(pin.dueDate?.let { dateOf(it) }), cell(pin.note),
+                    pin.rfiCode?.let { cell(it) } ?: cell(pin.number), cell(if (pin.isRfi) "RFI" else "Observación"),
+                    cell(doc.name), cell(folder), cell(pin.pageIndex + 1),
+                    cell(pin.title), cell(pin.status.label(pin.isRfi)), cell(pin.priority.label()), cell(pin.assignee),
+                    cell(pin.dueDate?.let { dateOf(it) }), cell(pin.note), cell(pin.answer),
                 ) + fields.map { f ->
                     val raw = data.values[pin.id]?.get(f.id)
                     val number = if (f.type == FieldType.NUMBER) raw?.replace(',', '.')?.toDoubleOrNull() else null
@@ -681,12 +783,28 @@ class ProjectExporter @Inject constructor(
                 cell(data.measurements[doc.id].orEmpty().size),
             )
         }
-        val sheets = listOf(
+        val rfiRows = data.rfis.map { (doc, pin) ->
+            listOf(
+                cell(pin.rfiCode), cell(doc.name), cell(data.folderPath(doc)), cell(pin.pageIndex + 1),
+                cell(pin.title), cell(pin.note), cell(pin.assignee), cell(dateOf(pin.createdAt)),
+                cell(pin.dueDate?.let { dateOf(it) }), cell(pin.status.label(true)), cell(pin.answer),
+                cell(pin.answeredBy), cell(pin.answeredAt?.let { dateOf(it) }), cell(daysOpen(pin)),
+            )
+        }
+        val rfiSheet = if (rfiRows.isEmpty()) emptyList() else listOf(
+            Sheet(
+                "RFI",
+                listOf("RFI", "Plano", "Especialidad", "Hoja", "Asunto", "Pregunta", "Responde", "Emitida", "Fecha límite", "Estado", "Respuesta", "Respondido por", "Fecha respuesta", "Días"),
+                listOf(9, 24, 20, 6, 26, 44, 18, 11, 12, 13, 44, 18, 13, 6),
+                rfiRows,
+            ),
+        )
+        val sheets = rfiSheet + listOf(
             Sheet(
                 "Observaciones",
-                listOf("N°", "Plano", "Especialidad", "Hoja", "Título", "Estado", "Prioridad", "Responsable", "Fecha límite", "Nota") +
+                listOf("N°", "Tipo", "Plano", "Especialidad", "Hoja", "Título", "Estado", "Prioridad", "Responsable", "Fecha límite", "Nota / pregunta", "Respuesta") +
                     fields.map { it.name } + listOf("Ubicación") + List(maxPhotos) { "Foto ${it + 1}" } + listOf("Leyendas", "Creado"),
-                listOf(6, 24, 20, 6, 26, 11, 10, 16, 12, 40) + fields.map { 16 } + listOf(30) + List(maxPhotos) { 30 } + listOf(30, 16),
+                listOf(9, 11, 24, 20, 6, 26, 13, 10, 16, 12, 40, 36) + fields.map { 16 } + listOf(30) + List(maxPhotos) { 30 } + listOf(30, 16),
                 obsRows,
                 rowHeight = 110f,
                 images = obsImages,
@@ -717,13 +835,14 @@ class ProjectExporter @Inject constructor(
             w.write("</style></head><body>")
 
             // Portada y filtros
-            w.write("<header class=\"cover\"><p class=\"kicker\">INFORME DE OBSERVACIONES</p><h1>${esc(data.project.name)}</h1>")
+            w.write("<header class=\"cover\"><p class=\"kicker\">INFORME DE OBSERVACIONES Y RFI</p><h1>${esc(data.project.name)}</h1>")
             if (data.project.client.isNotBlank()) w.write("<p class=\"client\">${esc(data.project.client)}</p>")
             w.write("<p class=\"date\">Emitido el ${LocalDate.now().format(DATE)}</p></header><main>")
             if (data.project.description.isNotBlank()) w.write("<p class=\"desc\">${esc(data.project.description)}</p>")
             w.write("<div class=\"stats\">")
             listOf(
-                "Planos" to data.documents.size, "Observaciones" to all.size,
+                "Planos" to data.documents.size, "Observaciones" to all.count { !it.isRfi },
+                "RFI" to all.count { it.isRfi },
                 "Mediciones" to data.measurementCount, "Fotos" to data.photos.values.sumOf { it.size },
             ).forEach { (k, v) -> w.write("<div><b>$v</b><span>$k</span></div>") }
             w.write("</div><div class=\"filters\"><span>Mostrar:</span>")
@@ -736,6 +855,7 @@ class ProjectExporter @Inject constructor(
                 w.write("<li><a href=\"#d-${d.id}\">${esc(d.name)}</a> <small>${esc(data.folderPath(d))} · ${data.pins[d.id].orEmpty().size} obs.</small></li>")
             }
             w.write("</ul></nav>")
+            htmlRfiTable(w, data)
 
             withContent.forEachIndexed { i, doc ->
                 progress("Armando HTML: plano ${i + 1} de ${withContent.size}")
@@ -781,7 +901,8 @@ class ProjectExporter @Inject constructor(
                         }
                     }
                     pagePins.forEach { pin ->
-                        w.write("<a class=\"pin s-${pin.status.name}\" data-s=\"${pin.status.name}\" href=\"#o-${pin.id}\" style=\"left:${pct(pin.x)};top:${pct(pin.y)}\">${pin.number}</a>")
+                        val cls = if (pin.isRfi) "pin rfi" else "pin"
+                        w.write("<a class=\"$cls s-${pin.status.name}\" data-s=\"${pin.status.name}\" href=\"#o-${pin.id}\" style=\"left:${pct(pin.x)};top:${pct(pin.y)}\">${shownNumber(pin)}</a>")
                     }
                     w.write("</div>")
 
@@ -805,14 +926,42 @@ class ProjectExporter @Inject constructor(
         }
     }
 
+    private fun htmlRfiTable(w: java.io.Writer, data: ExportData) {
+        val rows = data.rfis
+        if (rows.isEmpty()) return
+        val now = System.currentTimeMillis()
+        w.write("<section class=\"doc\"><h2>Registro de RFI</h2><div class=\"tbl\"><table><thead><tr><th>RFI</th><th>Asunto</th><th>Plano</th><th>Responde</th><th>Vence</th><th>Estado</th><th>Días</th></tr></thead><tbody>")
+        rows.forEach { (d, pin) ->
+            val open = pin.status == PinStatus.OPEN || pin.status == PinStatus.IN_PROGRESS
+            val overdue = open && (pin.dueDate ?: Long.MAX_VALUE) < now
+            w.write("<tr class=\"s-${pin.status.name}\" data-s=\"${pin.status.name}\"><td><a href=\"#o-${pin.id}\"><b>${esc(pin.rfiCode ?: "")}</b></a></td>")
+            w.write("<td>${esc(pin.title.ifBlank { pin.note }.take(140))}</td><td>${esc(d.name)}</td><td>${esc(pin.assignee)}</td>")
+            w.write("<td${if (overdue) " class=\"late\"" else ""}>${pin.dueDate?.let { dateOf(it) } ?: "—"}</td>")
+            w.write("<td><span class=\"badge\">${esc(pin.status.label(true))}</span></td><td class=\"num\">${daysOpen(pin)}</td></tr>")
+        }
+        w.write("</tbody></table></div></section>")
+    }
+
     private fun pct(v: Float) = "%.3f%%".format(Locale.US, v * 100)
 
     private fun htmlPin(w: java.io.Writer, data: ExportData, assets: Assets, doc: DocumentEntity, page: PageEntity, pin: PinEntity) {
         val st = pin.status
-        w.write("<article class=\"obs s-${st.name}\" data-s=\"${st.name}\" id=\"o-${pin.id}\">")
-        w.write("<div class=\"head\"><span class=\"num\">${pin.number}</span><h3>${esc(pin.title.ifBlank { "Observación ${pin.number}" })}</h3><span class=\"badge\">${esc(st.label())}</span></div>")
+        val rfi = if (pin.isRfi) " rfi" else ""
+        w.write("<article class=\"obs$rfi s-${st.name}\" data-s=\"${st.name}\" id=\"o-${pin.id}\">")
+        w.write("<div class=\"head\"><span class=\"num\">${shownNumber(pin)}</span><h3>${esc(pinTitle(pin))}</h3><span class=\"badge\">${esc(st.label(pin.isRfi))}</span></div>")
         w.write("<p class=\"meta\">${esc(pinMeta(doc, page, pin))}</p>")
-        if (pin.note.isNotBlank()) w.write("<p class=\"note\">${esc(pin.note)}</p>")
+        if (pin.isRfi) {
+            w.write("<div class=\"qa\"><h4>Pregunta</h4><p class=\"note\">${esc(pin.note.ifBlank { "—" })}</p>")
+            w.write("<h4>Respuesta</h4>")
+            val answer = pin.answer?.takeIf { it.isNotBlank() }
+            if (answer != null) {
+                w.write("<p class=\"note\">${esc(answer)}</p>")
+                answerMeta(pin)?.let { w.write("<p class=\"meta\">${esc(it)}</p>") }
+            } else {
+                w.write("<p class=\"pending\">Sin respuesta todavía</p>")
+            }
+            w.write("</div>")
+        } else if (pin.note.isNotBlank()) w.write("<p class=\"note\">${esc(pin.note)}</p>")
         val fields = pinFields(data, pin)
         if (fields.isNotEmpty()) {
             w.write("<dl>")
@@ -883,6 +1032,8 @@ class ProjectExporter @Inject constructor(
             "dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;font-size:14px;margin:6px 0}dt{color:var(--mut)}dd{margin:0}" +
             ".row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:14px;margin-top:10px;align-items:start}figure{margin:0 0 10px}figure img{width:100%;border-radius:8px;display:block;cursor:zoom-in}figcaption{font-size:12px;color:var(--mut);margin-top:3px}" +
             ".tbl{overflow-x:auto;background:#fff;border-radius:12px}table{border-collapse:collapse;width:100%;font-size:14px}th{background:var(--brand);color:#fff;text-align:left;padding:8px}td{padding:7px 8px;border-top:1px solid var(--rule)}.num{text-align:right}td.num{font-weight:700}" +
+            ".pin.rfi{border-radius:5px}.obs.rfi .num{border-radius:6px}.qa h4{margin:10px 0 2px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--brand)}" +
+            ".pending{margin:4px 0;color:#D93F3F;font-style:italic}td.late{color:#D93F3F;font-weight:700}td .badge{background:var(--c);white-space:nowrap}" +
             "footer{text-align:center;color:var(--mut);font-size:12px;padding:24px}" +
             "#lb{position:fixed;inset:0;background:rgba(0,0,0,.92);overflow:auto;z-index:9;cursor:zoom-out}#lb img{display:block;min-width:100%;max-width:none}" +
             ".hide{display:none!important}@media(max-width:640px){.stats{grid-template-columns:repeat(2,1fr)}.row{grid-template-columns:1fr}.pin{width:20px;height:20px;font-size:10px;line-height:16px}}" +

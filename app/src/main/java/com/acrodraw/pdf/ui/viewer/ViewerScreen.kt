@@ -107,6 +107,7 @@ import com.acrodraw.pdf.data.measure.MeasureMath
 import com.acrodraw.pdf.data.measure.NPoint
 import com.acrodraw.pdf.data.db.PinEntity
 import com.acrodraw.pdf.data.db.PinStatus
+import com.acrodraw.pdf.data.db.rfiCode
 import com.acrodraw.pdf.ui.components.PinMarker
 import com.acrodraw.pdf.ui.theme.label
 import kotlinx.coroutines.FlowPreview
@@ -528,7 +529,8 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                             val pos = dragging?.takeIf { it.first == pin.id }?.second ?: Offset(pin.x, pin.y)
                             key(pin.id) {
                                 PinMarker(
-                                    number = pin.number,
+                                    number = if (pin.isRfi) pin.rfiNumber ?: pin.number else pin.number,
+                                    rfi = pin.isRfi,
                                     status = pin.status,
                                     selected = pin.id == selectedId || dragging?.first == pin.id,
                                     size = MARKER,
@@ -715,6 +717,7 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                 onOpenPhoto = { photoViewerIndex = it },
                 onFieldChange = { fieldId, value -> viewModel.setFieldValue(selected.id, fieldId, value) },
                 onChange = viewModel::updatePin,
+                onSetRfi = viewModel::setRfi,
                 onDelete = {
                     val removed = selected
                     viewModel.deletePin(removed)
@@ -797,10 +800,12 @@ private fun PinList(
             items(shown, key = { it.id }) { pin ->
                 ListItem(
                     modifier = Modifier.clickable { onSelect(pin) },
-                    leadingContent = { PinMarker(pin.number, pin.status, selected = false) },
-                    headlineContent = { Text(pin.title.ifBlank { "Sin título" }, maxLines = 1) },
+                    leadingContent = { PinMarker(if (pin.isRfi) pin.rfiNumber ?: pin.number else pin.number, pin.status, selected = false, rfi = pin.isRfi) },
+                    headlineContent = {
+                        Text((pin.rfiCode?.let { "$it · " } ?: "") + pin.title.ifBlank { "Sin título" }, maxLines = 1)
+                    },
                     supportingContent = {
-                        Text("Pág. ${pin.pageIndex + 1} · ${pin.status.label()}" + if (pin.note.isNotBlank()) " · ${pin.note}" else "", maxLines = 1)
+                        Text("Pág. ${pin.pageIndex + 1} · ${pin.status.label(pin.isRfi)}" + if (pin.note.isNotBlank()) " · ${pin.note}" else "", maxLines = 1)
                     },
                     trailingContent = {
                         photoCounts[pin.id]?.let { n ->

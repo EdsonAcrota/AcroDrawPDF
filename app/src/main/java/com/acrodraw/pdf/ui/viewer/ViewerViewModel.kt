@@ -198,6 +198,15 @@ class ViewerViewModel @Inject constructor(
         }
     }
 
+    /** Convierte la observación en RFI (asigna correlativo la primera vez) o la vuelve observación. */
+    fun setRfi(pin: PinEntity, rfi: Boolean) {
+        viewModelScope.launch {
+            val number = pin.rfiNumber ?: if (rfi) pinDao.nextRfiNumber(documentId) else null
+            pinDao.upsert(pin.copy(isRfi = rfi, rfiNumber = number, updatedAt = System.currentTimeMillis()))
+            touchProject()
+        }
+    }
+
     fun movePin(id: String, x: Float, y: Float) {
         viewModelScope.launch {
             pinDao.get(id)?.let { pinDao.upsert(it.copy(x = x.coerceIn(0f, 1f), y = y.coerceIn(0f, 1f), updatedAt = System.currentTimeMillis())) }

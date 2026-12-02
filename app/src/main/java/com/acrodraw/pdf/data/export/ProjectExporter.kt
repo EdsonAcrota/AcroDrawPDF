@@ -17,6 +17,7 @@ import com.acrodraw.pdf.data.db.PinEntity
 import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.data.db.ProjectEntity
 import com.acrodraw.pdf.data.db.SpecialtyEntity
+import com.acrodraw.pdf.data.db.code
 import com.acrodraw.pdf.data.db.rfiCode
 import com.acrodraw.pdf.data.db.AnnotationEntity
 import com.acrodraw.pdf.data.db.PinEventEntity
@@ -232,7 +233,7 @@ class ProjectExporter @Inject constructor(
                                 data.attachments[e.id].orEmpty().forEach { a ->
                                     var name = safeFileName(a.name.ifBlank { File(a.filePath).name })
                                     if (!used.add(name)) name = "${a.id.take(6)}_$name".also { used.add(it) }
-                                    copy("$base/adjuntos/${safeName(doc.name)}/obs-${pin.number.toString().padStart(3, '0')}/$name", File(a.filePath))
+                                    copy("$base/adjuntos/${safeName(doc.name)}/${pin.code}/$name", File(a.filePath))
                                 }
                             }
                         }
@@ -964,8 +965,8 @@ class ProjectExporter @Inject constructor(
     }
 
     private fun pinTitle(pin: PinEntity): String {
-        val t = pin.title.ifBlank { if (pin.isRfi) "Consulta" else "Observación ${pin.number}" }
-        return pin.rfiCode?.let { "$it · $t" } ?: t
+        val t = pin.title.ifBlank { if (pin.isRfi) "Consulta" else "Observación" }
+        return "${pin.code} · $t"
     }
 
     private fun answerMeta(pin: PinEntity): String? = listOfNotNull(
@@ -1064,7 +1065,7 @@ class ProjectExporter @Inject constructor(
                 val photos = data.photos[pin.id].orEmpty()
                 val row = obsRows.size + 1
                 obsRows += listOf(
-                    pin.rfiCode?.let { cell(it) } ?: cell(pin.number), cell(if (pin.isRfi) "RFI" else "Observación"),
+                    cell(pin.code), cell(if (pin.isRfi) "RFI" else "Observación"),
                     cell(doc.name), cell(folder), cell(pin.pageIndex + 1),
                     cell(pin.title), cell(pin.status.label(pin.isRfi)), cell(pin.priority.label()), cell(pin.assignee),
                     cell(pin.dueDate?.let { dateOf(it) }), cell(pin.note), cell(pin.answer),
@@ -1087,7 +1088,7 @@ class ProjectExporter @Inject constructor(
                 }
                 photos.forEachIndexed { k, photo ->
                     photoRows += listOf(
-                        cell(doc.name), cell(pin.number), cell(pin.title), cell(photoZipName(doc, pin, k)),
+                        cell(doc.name), cell(pin.code), cell(pin.title), cell(photoZipName(doc, pin, k)),
                         cell(photo.caption), cell(dateTimeOf(photo.takenAt)),
                     )
                 }
@@ -1126,7 +1127,7 @@ class ProjectExporter @Inject constructor(
             data.pins[doc.id].orEmpty().sortedBy { it.number }.flatMap { pin ->
                 data.events[pin.id].orEmpty().map { e ->
                     listOf(
-                        pin.rfiCode?.let { cell(it) } ?: cell(pin.number), cell(doc.name), cell(pin.title),
+                        cell(pin.code), cell(doc.name), cell(pin.title),
                         cell(dateTimeOf(e.createdAt)), cell(e.type.label(pin.isRfi)),
                         cell(if (e.type == PinEventType.ASSIGNED) e.text else e.author),
                         cell(if (e.type == PinEventType.STATUS || e.type == PinEventType.ASSIGNED) "" else e.text),
@@ -1452,6 +1453,6 @@ class ProjectExporter @Inject constructor(
         fun safeName(s: String) = s.replace(Regex("""[\\/:*?"<>|\s]+"""), "_").trim('_').take(60).ifBlank { "proyecto" }
 
         fun photoZipName(doc: DocumentEntity, pin: PinEntity, index: Int) =
-            "fotos/${safeName(doc.name)}/obs-${pin.number.toString().padStart(3, '0')}-${index + 1}.jpg"
+            "fotos/${safeName(doc.name)}/${pin.code}-${index + 1}.jpg"
     }
 }

@@ -107,7 +107,7 @@ import com.acrodraw.pdf.data.measure.MeasureMath
 import com.acrodraw.pdf.data.measure.NPoint
 import com.acrodraw.pdf.data.db.PinEntity
 import com.acrodraw.pdf.data.db.PinStatus
-import com.acrodraw.pdf.data.db.rfiCode
+import com.acrodraw.pdf.data.db.code
 import com.acrodraw.pdf.ui.project.ExportProgressDialog
 import com.acrodraw.pdf.ui.project.sendMail
 import com.acrodraw.pdf.data.db.AnnotationEntity
@@ -264,9 +264,17 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
         }
     }
 
+    /** Punto donde se va a crear un pin; antes se pregunta si es observación o RFI. */
+    var newPinAt by remember { mutableStateOf<Offset?>(null) }
     fun addPinAt(x: Float, y: Float) {
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        viewModel.addPin(page, x, y) { selectedId = it }
+        newPinAt = Offset(x, y)
+    }
+    newPinAt?.let { at ->
+        NewPinDialog(
+            onDismiss = { newPinAt = null },
+            onPick = { rfi -> newPinAt = null; viewModel.addPin(page, at.x, at.y, rfi) { selectedId = it } },
+        )
     }
 
     // Página completa a resolución media; se vuelve a pedir si cambia de página o de tamaño.
@@ -822,7 +830,7 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     if (selected != null && dragging == null) {
         ModalBottomSheet(
             onDismissRequest = { selectedId = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             scrimColor = Color.Transparent,
         ) {
             val photos by remember(selected.id) { viewModel.photosOf(selected.id) }.collectAsStateWithLifecycle(emptyList())
@@ -857,7 +865,7 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                     viewModel.deletePin(removed)
                     selectedId = null
                     scope.launch {
-                        val r = snackbar.showSnackbar("Observación ${removed.number} eliminada", actionLabel = "Deshacer")
+                        val r = snackbar.showSnackbar("${removed.code} eliminada", actionLabel = "Deshacer")
                         if (r == SnackbarResult.ActionPerformed) viewModel.restorePin(removed) else viewModel.purgeDeleted()
                     }
                 },
@@ -947,7 +955,7 @@ private fun PinList(
                     modifier = Modifier.clickable { onSelect(pin) },
                     leadingContent = { PinMarker(if (pin.isRfi) pin.rfiNumber ?: pin.number else pin.number, pin.status, selected = false, rfi = pin.isRfi) },
                     headlineContent = {
-                        Text((pin.rfiCode?.let { "$it · " } ?: "") + pin.title.ifBlank { "Sin título" }, maxLines = 1)
+                        Text(pin.code + " · " + pin.title.ifBlank { "Sin título" }, maxLines = 1)
                     },
                     supportingContent = {
                         Text("Pág. ${pin.pageIndex + 1} · ${pin.status.label(pin.isRfi)}" + if (pin.note.isNotBlank()) " · ${pin.note}" else "", maxLines = 1)

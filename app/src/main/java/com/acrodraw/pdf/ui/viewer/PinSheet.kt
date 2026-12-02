@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -61,7 +62,7 @@ import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.ui.components.PinMarker
 import com.acrodraw.pdf.ui.theme.StatusColors
 import com.acrodraw.pdf.ui.theme.label
-import com.acrodraw.pdf.data.db.rfiCode
+import com.acrodraw.pdf.data.db.code
 import com.acrodraw.pdf.data.db.PersonEntity
 import com.acrodraw.pdf.data.db.PinEventEntity
 import com.acrodraw.pdf.data.db.PinEventType
@@ -148,6 +149,8 @@ fun PinSheet(
     Column(
         Modifier
             .fillMaxWidth()
+            // Con el teclado abierto la ficha se acorta y el campo activo queda a la vista.
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
             .navigationBarsPadding()
@@ -159,7 +162,7 @@ fun PinSheet(
             TextField(
                 value = title,
                 onValueChange = { title = it; save { p -> p } },
-                label = pin.rfiCode?.let { code -> @Composable { Text(code) } },
+                label = { Text(pin.code) },
                 placeholder = { Text(if (rfi) "Asunto de la consulta" else "Título de la observación") },
                 textStyle = MaterialTheme.typography.titleLarge,
                 singleLine = true,

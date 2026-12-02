@@ -143,6 +143,10 @@ data class PinEntity(
 val PinEntity.rfiCode: String?
     get() = if (isRfi && rfiNumber != null) "RFI-" + rfiNumber.toString().padStart(3, '0') else null
 
+/** Código visible de cualquier pin: "RFI-007" o "OBS-012" (correlativo automático del proyecto). */
+val PinEntity.code: String
+    get() = rfiCode ?: ("OBS-" + number.toString().padStart(3, '0'))
+
 @Entity(
     tableName = "photos",
     foreignKeys = [ForeignKey(PinEntity::class, ["id"], ["pinId"], onDelete = ForeignKey.CASCADE)],

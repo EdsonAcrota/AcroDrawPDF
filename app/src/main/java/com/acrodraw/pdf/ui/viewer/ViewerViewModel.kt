@@ -314,14 +314,17 @@ class ViewerViewModel @Inject constructor(
         renderer()?.renderRegion(filePage(index), outW, outH, scale, leftPt, topPt)
 
     /** Crea un pin en la posición normalizada y devuelve su id. */
-    fun addPin(pageIndex: Int, x: Float, y: Float, onCreated: (String) -> Unit) {
+    fun addPin(pageIndex: Int, x: Float, y: Float, rfi: Boolean = false, onCreated: (String) -> Unit) {
         viewModelScope.launch {
             val pin = PinEntity(
+                isRfi = rfi,
+                rfiNumber = if (rfi) pinDao.nextRfiNumber(documentId) else null,
                 documentId = documentId,
                 pageIndex = pageIndex,
                 x = x.coerceIn(0f, 1f),
                 y = y.coerceIn(0f, 1f),
-                number = pinDao.nextNumber(documentId),
+                // El RFI usa su propio correlativo; el de observación se le da si pasa a ser observación.
+                number = if (rfi) 0 else pinDao.nextNumber(documentId),
             )
             pinDao.upsert(pin)
             touchProject()
@@ -369,7 +372,8 @@ class ViewerViewModel @Inject constructor(
     fun setRfi(pin: PinEntity, rfi: Boolean) {
         viewModelScope.launch {
             val number = pin.rfiNumber ?: if (rfi) pinDao.nextRfiNumber(documentId) else null
-            pinDao.upsert(pin.copy(isRfi = rfi, rfiNumber = number, updatedAt = System.currentTimeMillis()))
+            val obsNumber = if (!rfi && pin.number == 0) pinDao.nextNumber(documentId) else pin.number
+            pinDao.upsert(pin.copy(isRfi = rfi, rfiNumber = number, number = obsNumber, updatedAt = System.currentTimeMillis()))
             touchProject()
         }
     }

@@ -114,7 +114,11 @@ interface PinDao {
     @Query("SELECT * FROM pins WHERE id = :id")
     suspend fun get(id: String): PinEntity?
 
-    @Query("SELECT COALESCE(MAX(number), 0) + 1 FROM pins WHERE documentId = :documentId")
+    /** Siguiente correlativo de observación del proyecto al que pertenece el plano (OBS-001…). */
+    @Query(
+        "SELECT COALESCE(MAX(p.number), 0) + 1 FROM pins p JOIN documents d ON p.documentId = d.id " +
+            "WHERE d.projectId = (SELECT projectId FROM documents WHERE id = :documentId)",
+    )
     suspend fun nextNumber(documentId: String): Int
 
     /** Siguiente correlativo de RFI del proyecto al que pertenece el plano. */

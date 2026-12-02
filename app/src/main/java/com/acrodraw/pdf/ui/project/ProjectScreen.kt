@@ -103,7 +103,7 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
     val pending by viewModel.pending.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var collapsed by remember { mutableStateOf(setOf<String>()) }
-    var listMode by rememberSaveable { mutableStateOf(false) }
+    var listMode by rememberSaveable { mutableStateOf(true) }
     val roots = tree.orEmpty()
     val allFolders = remember(roots) { flattenFolders(roots) }
     var dialog by remember { mutableStateOf<ProjectDialog?>(null) }

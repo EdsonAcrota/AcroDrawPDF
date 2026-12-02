@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -67,6 +66,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -112,19 +113,19 @@ val FixColor = Color(0xFF23824A)
  */
 @Composable
 fun BlockCard(title: String, color: Color, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Row(
+    // La barra izquierda se pinta con drawBehind: sin medidas intrínsecas, porque el contenido
+    // puede tener listas perezosas (LazyRow de fotos) que no las admiten.
+    Column(
         modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
-            .background(color.copy(alpha = 0.07f)),
+            .background(color.copy(alpha = 0.07f))
+            .drawBehind { drawRect(color, size = Size(4.dp.toPx(), size.height)) }
+            .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
     ) {
-        Box(Modifier.width(4.dp).fillMaxHeight().background(color))
-        Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp).weight(1f)) {
-            Text(title.uppercase(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = color)
-            Spacer(Modifier.height(6.dp))
-            content()
-        }
+        Text(title.uppercase(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = color)
+        Spacer(Modifier.height(6.dp))
+        content()
     }
 }
 

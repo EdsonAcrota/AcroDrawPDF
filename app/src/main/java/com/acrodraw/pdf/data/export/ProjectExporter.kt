@@ -21,6 +21,7 @@ import com.acrodraw.pdf.data.db.rfiCode
 import com.acrodraw.pdf.data.db.AnnotationEntity
 import com.acrodraw.pdf.data.db.PinEventEntity
 import com.acrodraw.pdf.data.db.PersonEntity
+import com.acrodraw.pdf.data.db.AttachmentEntity
 import com.acrodraw.pdf.data.db.PinEventType
 import com.acrodraw.pdf.data.annot.AnnotPainter
 import com.acrodraw.pdf.data.measure.MeasureMath
@@ -60,7 +61,32 @@ class ExportData(
     val events: Map<String, List<PinEventEntity>> = emptyMap(),
     val annotations: Map<String, List<AnnotationEntity>> = emptyMap(),
     val people: List<PersonEntity> = emptyList(),
+    /** Adjuntos de subsanaciones y comentarios, por evento. */
+    val attachments: Map<String, List<AttachmentEntity>> = emptyMap(),
 ) {
+    /** Si no es null, el informe es solo para esta persona (sus pendientes). */
+    var audience: String? = null
+        private set
+
+    /** Informe parcial: solo planos con pines. */
+    val partial get() = rfiOnly || audience != null
+
+    /** Pendientes de un responsable, o un solo pin si se da [pinId]. */
+    fun forAssignee(name: String, pinId: String?): ExportData {
+        val keep = pins.mapValues { (_, v) ->
+            v.filter { p ->
+                if (pinId != null) p.id == pinId
+                else p.assignee.trim().equals(name.trim(), ignoreCase = true) && (p.status == PinStatus.OPEN || p.status == PinStatus.IN_PROGRESS)
+            }
+        }.filterValues { it.isNotEmpty() }
+        val keepAnnotations = annotations.mapValues { (docId, v) ->
+            val pagesWith = keep[docId].orEmpty().map { it.pageIndex }.toSet()
+            v.filter { it.pageIndex in pagesWith }
+        }.filterValues { it.isNotEmpty() }
+        return ExportData(project, folders, documents, pages, keep, photos, fields, values, scales, emptyMap(), events, keepAnnotations, people, attachments)
+            .also { it.audience = name.trim().ifBlank { "Responsable" } }
+    }
+
     /** Páginas del plano que salen en el informe: con pines, mediciones o anotaciones. */
     fun pageIndices(doc: DocumentEntity): List<Int> =
         (pins[doc.id].orEmpty().map { it.pageIndex } + measurements[doc.id].orEmpty().map { it.pageIndex } +
@@ -99,7 +125,7 @@ class ExportData(
             val pagesWithRfi = rfiPins[docId].orEmpty().map { it.pageIndex }.toSet()
             v.filter { it.pageIndex in pagesWithRfi }
         }.filterValues { it.isNotEmpty() }
-        return ExportData(project, folders, documents, pages, rfiPins, photos, fields, values, scales, emptyMap(), events, rfiAnnotations, people)
+        return ExportData(project, folders, documents, pages, rfiPins, photos, fields, values, scales, emptyMap(), events, rfiAnnotations, people, attachments)
             .also { it.rfiOnly = true }
     }
     val measurementCount get() = measurements.values.sumOf { it.size }
@@ -160,6 +186,15 @@ class ProjectExporter @Inject constructor(
                                 progress("Copiando fotos ${++n} de $total…")
                                 copy("$base/${photoZipName(doc, pin, k)}", File(photo.filePath))
                             }
+                            // Fotos y archivos de las subsanaciones.
+                            val used = mutableSetOf<String>()
+                            data.events[pin.id].orEmpty().forEach { e ->
+                                data.attachments[e.id].orEmpty().forEach { a ->
+                                    var name = safeFileName(a.name.ifBlank { File(a.filePath).name })
+                                    if (!used.add(name)) name = "${a.id.take(6)}_$name".also { used.add(it) }
+                                    copy("$base/adjuntos/${safeName(doc.name)}/obs-${pin.number.toString().padStart(3, '0')}/$name", File(a.filePath))
+                                }
+                            }
                         }
                     }
                 }
@@ -169,6 +204,43 @@ class ProjectExporter @Inject constructor(
             }
         }
     }
+
+    /**
+     * PDF con lo que le toca a un responsable (o un solo pin) para mandarlo por correo.
+     * Devuelve el archivo, el asunto y el texto del correo.
+     */
+    suspend fun exportForAssignee(projectId: String, name: String, pinId: String? = null, progress: (String) -> Unit): Triple<File, String, String> =
+        withContext(Dispatchers.IO) {
+            val data = load(projectId).forAssignee(name, pinId)
+            val dir = File(context.cacheDir, "exports").apply { deleteRecursively(); mkdirs() }
+            val list = data.documents.flatMap { d -> data.pins[d.id].orEmpty().sortedBy { it.number }.map { d to it } }
+            val who = name.trim().ifBlank { "responsable" }
+            val file = File(dir, "${safeName(data.project.name)}_${safeName(who)}_${LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE)}.pdf")
+            writePdf(data, file, progress)
+            val subject = if (pinId != null && list.size == 1) {
+                "${data.project.name} · ${pinTitle(list[0].second)}"
+            } else {
+                "${data.project.name} · Pendientes (${list.size})"
+            }
+            val body = buildString {
+                append("Hola ${who},\n\n")
+                if (list.isEmpty()) append("No tienes observaciones pendientes en el proyecto ${data.project.name}.\n")
+                else {
+                    append(
+                        if (pinId != null) "Te envío esta observación del proyecto ${data.project.name}:\n\n"
+                        else "Te envío las observaciones y consultas pendientes del proyecto ${data.project.name} que te corresponden (${list.size}):\n\n",
+                    )
+                    list.forEach { (doc, pin) ->
+                        append("• ${pinTitle(pin)} — ${doc.name}")
+                        pin.dueDate?.let { append(" — vence ${dateOf(it)}") }
+                        append("\n")
+                    }
+                    append("\nEl detalle con la ubicación en el plano y las fotos va en el PDF adjunto.\n")
+                }
+                append("\nEnviado con AcroDrawPDF")
+            }
+            Triple(file, subject, body)
+        }
 
     /** Imágenes intermedias en disco: plano de cada página y recorte de cada pin con su marca. */
     private class Assets(val plans: Map<Pair<String, Int>, File>, val crops: Map<String, File>)
@@ -282,6 +354,7 @@ class ProjectExporter @Inject constructor(
             events = dao.events(projectId).groupBy { it.pinId },
             annotations = dao.annotations(projectId).groupBy { it.documentId },
             people = dao.people(projectId),
+            attachments = dao.attachments(projectId).groupBy { it.eventId },
         )
     }
 
@@ -290,7 +363,11 @@ class ProjectExporter @Inject constructor(
     private suspend fun writePdf(data: ExportData, file: File, progress: (String) -> Unit) {
         file.outputStream().buffered(64 * 1024).use { os ->
             val pdf = PdfWriter(os)
-            val footer = data.project.name + if (data.rfiOnly) " · Registro de RFI" else " · Informe de observaciones"
+            val footer = data.project.name + when {
+                data.audience != null -> " · Pendientes de ${data.audience}"
+                data.rfiOnly -> " · Registro de RFI"
+                else -> " · Informe de observaciones"
+            }
             val flow = Flow(pdf, footer)
             cover(pdf, data, footer)
             val withContent = data.documents.filter { data.hasContent(it) }
@@ -351,7 +428,12 @@ class ProjectExporter @Inject constructor(
 
     private fun cover(pdf: PdfWriter, data: ExportData, footer: String) = pdf.page(pageW, pageH) {
         fillRect(0f, 0f, width, 210f, brand)
-        text(margin, 80f, 11f, if (data.rfiOnly) "REGISTRO DE RFI (SOLICITUDES DE INFORMACIÓN)" else "INFORME DE OBSERVACIONES", 0xFFBFD3F0.toInt(), bold = true)
+        val kicker = when {
+            data.audience != null -> "PENDIENTES ASIGNADOS A ${data.audience!!.uppercase()}"
+            data.rfiOnly -> "REGISTRO DE RFI (SOLICITUDES DE INFORMACIÓN)"
+            else -> "INFORME DE OBSERVACIONES"
+        }
+        text(margin, 80f, 11f, ellipsize(kicker, 11f, width - 2 * margin, true), 0xFFBFD3F0.toInt(), bold = true)
         var y = 118f
         TextMetrics.wrap(data.project.name, 26f, width - 2 * margin, bold = true).take(2).forEach {
             text(margin, y, 26f, it, 0xFFFFFFFF.toInt(), bold = true); y += 30f
@@ -401,7 +483,7 @@ class ProjectExporter @Inject constructor(
         line(margin, y, width - margin, y, rule)
         y += 14f
         for (doc in data.documents) {
-            if (data.rfiOnly && data.pins[doc.id].isNullOrEmpty()) continue
+            if (data.partial && data.pins[doc.id].isNullOrEmpty()) continue
             if (y > height - 60f) break
             val pins = data.pins[doc.id].orEmpty()
             val open = pins.count { it.status == PinStatus.OPEN || it.status == PinStatus.IN_PROGRESS }
@@ -556,15 +638,11 @@ class ProjectExporter @Inject constructor(
         val contentW = pageW - 2 * margin
         val title = pinTitle(pin)
         val metaLines = TextMetrics.wrap(pinMeta(doc, page, pin), 8f, contentW)
-        val noteLines = if (pin.note.isBlank()) emptyList() else TextMetrics.wrap(pin.note, 9.5f, contentW).take(45)
-        val answerLines = if (!pin.isRfi) emptyList()
-        else TextMetrics.wrap(pin.answer?.takeIf { it.isNotBlank() } ?: "Sin respuesta todavía.", 9.5f, contentW).take(45)
-        val answerMeta = if (pin.isRfi) answerMeta(pin) else null
+        val sections = textSections(data, pin, contentW - 16f)
         val fieldLines = pinFields(data, pin).flatMap { (k, v) -> TextMetrics.wrap("$k: $v", 9f, contentW) }
-        val historyLines = historyOf(data, pin).flatMap { TextMetrics.wrap(it, 8.5f, contentW - 8f) }.take(40)
+        val historyLines = historyOf(data, pin).flatMap { TextMetrics.wrap(it, 8.5f, contentW - 8f) }.take(30)
         val headH = 22f + metaLines.size * 10.5f + 4f
-        val labelsH = if (pin.isRfi) 2 * 13f + (if (answerMeta != null) 11f else 0f) + 6f else 0f
-        val textH = (noteLines.size + answerLines.size) * 12.5f + labelsH + (if (fieldLines.isEmpty()) 0f else 4f + fieldLines.size * 11.5f) +
+        val textH = sections.sumOf { it.height.toDouble() + 6.0 }.toFloat() + (if (fieldLines.isEmpty()) 0f else 4f + fieldLines.size * 11.5f) +
             (if (historyLines.isEmpty()) 0f else 19f + historyLines.size * 10.5f)
 
         val leftW = 230f
@@ -584,13 +662,15 @@ class ProjectExporter @Inject constructor(
         y += 22f
         metaLines.forEach { p.text(margin, y + 7f, 8f, it, muted); y += 10.5f }
         y += 4f
-        if (pin.isRfi) { p.text(margin, y + 9f, 8f, "PREGUNTA", brand, bold = true); y += 13f }
-        noteLines.forEach { p.text(margin, y + 9f, 9.5f, it, ink); y += 12.5f }
-        if (pin.isRfi) {
-            y += 6f
-            p.text(margin, y + 9f, 8f, "RESPUESTA", brand, bold = true); y += 13f
-            answerLines.forEach { p.text(margin, y + 9f, 9.5f, it, if (pin.answer.isNullOrBlank()) muted else ink); y += 12.5f }
-            answerMeta?.let { p.text(margin, y + 8f, 8f, it, muted); y += 11f }
+        // Observación o pregunta en rojo; respuesta y subsanaciones en verde, cada una en su recuadro.
+        sections.forEach { sec ->
+            p.fillRect(margin, y, contentW, sec.height, sec.tint)
+            p.fillRect(margin, y, 3f, sec.height, sec.color)
+            var ty = y + 6f
+            p.text(margin + 10f, ty + 8f, 8f, sec.label, sec.color, bold = true)
+            ty += 12f
+            sec.lines.forEach { l -> p.text(margin + 10f, ty + l.size * 0.95f, l.size, l.text, l.color, bold = l.bold); ty += l.lead }
+            y += sec.height + 6f
         }
         if (fieldLines.isNotEmpty()) {
             y += 4f
@@ -599,7 +679,7 @@ class ProjectExporter @Inject constructor(
         if (historyLines.isNotEmpty()) {
             y += 6f
             p.text(margin, y + 9f, 8f, "HISTORIAL", brand, bold = true); y += 13f
-            historyLines.forEach { p.text(margin + 8f, y + 8f, 8.5f, it, ink); y += 10.5f }
+            historyLines.forEach { p.text(margin + 8f, y + 8f, 8.5f, it, muted); y += 10.5f }
         }
         y += 8f
         flow.y = y
@@ -618,7 +698,7 @@ class ProjectExporter @Inject constructor(
         val rowPage = p
 
         // Derecha: fotos una debajo de otra; si no caben, siguen en la página siguiente.
-        val photos = data.photos[pin.id].orEmpty()
+        val photos = data.photos[pin.id].orEmpty() + fixPhotos(data, pin)
         var ry = rowTop
         val photoX = if (crop != null) rightX else margin
         val photoW = if (crop != null) rightW else contentW * 0.62f
@@ -648,6 +728,56 @@ class ProjectExporter @Inject constructor(
         pp.line(margin, flow.y + 2f, pageW - margin, flow.y + 2f, rule)
         flow.y += 14f
     }
+
+    private class TLine(val text: String, val size: Float, val color: Int, val bold: Boolean = false) {
+        val lead get() = size * 1.32f
+    }
+
+    private class Section(val label: String, val color: Int, val tint: Int, val lines: List<TLine>) {
+        val height get() = 6f + 12f + lines.sumOf { it.lead.toDouble() }.toFloat() + 6f
+    }
+
+    private val askColor = 0xFFC0392B.toInt()
+    private val askTint = 0xFFFDF1F0.toInt()
+    private val fixColor = 0xFF23824A.toInt()
+    private val fixTint = 0xFFEFF8F2.toInt()
+
+    /** Recuadros de texto de la ficha: observación o pregunta, respuesta y cada subsanación. */
+    private fun textSections(data: ExportData, pin: PinEntity, width: Float): List<Section> = buildList {
+        val ask = TextMetrics.wrap(pin.note.ifBlank { "Sin descripción." }, 9.5f, width).take(40)
+            .map { TLine(it, 9.5f, if (pin.note.isBlank()) muted else ink) }
+        add(Section(if (pin.isRfi) "PREGUNTA" else "OBSERVACIÓN", askColor, askTint, ask))
+        if (pin.isRfi) {
+            val answered = !pin.answer.isNullOrBlank()
+            val lines = TextMetrics.wrap(pin.answer?.takeIf { it.isNotBlank() } ?: "Sin respuesta todavía.", 9.5f, width).take(40)
+                .map { TLine(it, 9.5f, if (answered) ink else muted) } +
+                listOfNotNull(answerMeta(pin)?.let { TLine(it, 8f, muted) })
+            add(Section("RESPUESTA", if (answered) fixColor else muted, if (answered) fixTint else 0xFFF4F5F7.toInt(), lines))
+        }
+        data.events[pin.id].orEmpty().filter { it.type == PinEventType.FIX }.takeLast(6).forEach { e ->
+            val files = data.attachments[e.id].orEmpty()
+            val head = "SUBSANACIÓN · ${dateTimeOf(e.createdAt)}" + if (e.author.isNotBlank()) " · ${e.author}" else ""
+            val lines = TextMetrics.wrap(e.text.ifBlank { "—" }, 9.5f, width).take(20).map { TLine(it, 9.5f, ink) } +
+                listOfNotNull(
+                    e.status?.let { TLine("Quedó: ${it.label(pin.isRfi)}", 8f, muted) },
+                    files.filter { !it.isPhoto }.takeIf { it.isNotEmpty() }?.let { f -> TLine("Archivos: " + f.joinToString(", ") { it.name }, 8f, muted) },
+                    files.count { it.isPhoto }.takeIf { it > 0 }?.let { n -> TLine(if (n == 1) "1 foto (al costado)" else "$n fotos (al costado)", 8f, muted) },
+                ).flatMap { l -> TextMetrics.wrap(l.text, l.size, width).map { TLine(it, l.size, l.color) } }
+            add(Section(head, fixColor, fixTint, lines))
+        }
+    }
+
+    /** Fotos de las subsanaciones como fotos del pin, con su leyenda. */
+    private fun fixPhotos(data: ExportData, pin: PinEntity): List<PhotoEntity> =
+        data.events[pin.id].orEmpty().flatMap { e ->
+            data.attachments[e.id].orEmpty().filter { it.isPhoto }.map { a ->
+                PhotoEntity(
+                    id = a.id, pinId = pin.id, filePath = a.filePath, thumbnailPath = a.thumbnailPath ?: a.filePath,
+                    caption = e.type.label(pin.isRfi) + " · " + dateOf(e.createdAt) + if (e.author.isNotBlank()) " · ${e.author}" else "",
+                    takenAt = a.createdAt, width = a.width, height = a.height,
+                )
+            }
+        }
 
     private data class Crop(val bytes: ByteArray, val w: Int, val h: Int, val pos: Pair<Float, Float>)
 
@@ -685,7 +815,7 @@ class ProjectExporter @Inject constructor(
     private fun historyOf(data: ExportData, pin: PinEntity): List<String> {
         val events = data.events[pin.id].orEmpty()
         if (events.isEmpty()) return emptyList()
-        return listOf("${dateTimeOf(pin.createdAt)} · Creada") + events.map { e ->
+        return listOf("${dateTimeOf(pin.createdAt)} · Creada") + events.filter { it.type != PinEventType.FIX }.map { e ->
             val head = "${dateTimeOf(e.createdAt)} · " + when (e.type) {
                 PinEventType.STATUS -> "Estado: " + (e.status?.label(pin.isRfi) ?: "")
                 PinEventType.ASSIGNED -> "Asignada a ${e.text}"
@@ -865,6 +995,7 @@ class ProjectExporter @Inject constructor(
                         cell(if (e.type == PinEventType.ASSIGNED) e.text else e.author),
                         cell(if (e.type == PinEventType.STATUS || e.type == PinEventType.ASSIGNED) "" else e.text),
                         cell(e.status?.label(pin.isRfi)),
+                        cell(data.attachments[e.id].orEmpty().joinToString(", ") { it.name }),
                     )
                 }
             }
@@ -873,8 +1004,8 @@ class ProjectExporter @Inject constructor(
             if (historyRows.isNotEmpty()) add(
                 Sheet(
                     "Historial",
-                    listOf("N°", "Plano", "Título", "Fecha", "Tipo", "Quién", "Detalle", "Estado"),
-                    listOf(9, 24, 26, 16, 16, 22, 50, 13),
+                    listOf("N°", "Plano", "Título", "Fecha", "Tipo", "Quién", "Detalle", "Estado", "Adjuntos"),
+                    listOf(9, 24, 26, 16, 16, 22, 50, 13, 36),
                     historyRows,
                 ),
             )
@@ -883,7 +1014,7 @@ class ProjectExporter @Inject constructor(
                     "Responsables",
                     listOf("Nombre", "Especialidad", "Cargo", "Empresa", "Teléfono", "Correo", "Asignadas", "Pendientes"),
                     listOf(26, 22, 20, 22, 14, 28, 11, 11),
-                    data.people.map { person ->
+                    data.people.filter { it.name.isNotBlank() }.map { person ->
                         val mine = data.pins.values.flatten().filter { it.assignee.trim().equals(person.name.trim(), ignoreCase = true) }
                         listOf(
                             cell(person.name), cell(person.specialtyId?.let { data.folders[it]?.name }), cell(person.role), cell(person.company),
@@ -1045,18 +1176,38 @@ class ProjectExporter @Inject constructor(
         w.write("<article class=\"obs$rfi s-${st.name}\" data-s=\"${st.name}\" id=\"o-${pin.id}\">")
         w.write("<div class=\"head\"><span class=\"num\">${shownNumber(pin)}</span><h3>${esc(pinTitle(pin))}</h3><span class=\"badge\">${esc(st.label(pin.isRfi))}</span></div>")
         w.write("<p class=\"meta\">${esc(pinMeta(doc, page, pin))}</p>")
+        // Observación o pregunta en rojo; respuesta y subsanaciones en verde.
+        w.write("<div class=\"blk ask\"><h4>${if (pin.isRfi) "Pregunta" else "Observación"}</h4><p class=\"note\">${esc(pin.note.ifBlank { "Sin descripción." })}</p></div>")
         if (pin.isRfi) {
-            w.write("<div class=\"qa\"><h4>Pregunta</h4><p class=\"note\">${esc(pin.note.ifBlank { "—" })}</p>")
-            w.write("<h4>Respuesta</h4>")
             val answer = pin.answer?.takeIf { it.isNotBlank() }
             if (answer != null) {
-                w.write("<p class=\"note\">${esc(answer)}</p>")
+                w.write("<div class=\"blk fix\"><h4>Respuesta</h4><p class=\"note\">${esc(answer)}</p>")
                 answerMeta(pin)?.let { w.write("<p class=\"meta\">${esc(it)}</p>") }
+                w.write("</div>")
             } else {
-                w.write("<p class=\"pending\">Sin respuesta todavía</p>")
+                w.write("<div class=\"blk wait\"><h4>Respuesta</h4><p class=\"pending\">Sin respuesta todavía</p></div>")
+            }
+        }
+        data.events[pin.id].orEmpty().filter { it.type == PinEventType.FIX }.forEach { e ->
+            w.write("<div class=\"blk fix\"><h4>Subsanación</h4>")
+            w.write("<p class=\"meta\">${esc(dateTimeOf(e.createdAt) + if (e.author.isNotBlank()) " · " + e.author else "")}" +
+                "${e.status?.let { " · quedó " + esc(it.label(pin.isRfi).lowercase()) } ?: ""}</p>")
+            if (e.text.isNotBlank()) w.write("<p class=\"note\">${esc(e.text)}</p>")
+            val files = data.attachments[e.id].orEmpty()
+            val pics = files.filter { it.isPhoto }
+            if (pics.isNotEmpty()) {
+                w.write("<div class=\"thumbs\">")
+                pics.forEach { a ->
+                    val bytes = photoJpeg(PhotoEntity(id = a.id, pinId = pin.id, filePath = a.filePath, thumbnailPath = a.thumbnailPath ?: a.filePath, width = a.width, height = a.height))?.first
+                    if (bytes != null) w.write("<img class=\"zoom\" loading=\"lazy\" alt=\"\" src=\"${dataUri(bytes)}\">")
+                }
+                w.write("</div>")
+            }
+            files.filter { !it.isPhoto }.takeIf { it.isNotEmpty() }?.let { f ->
+                w.write("<p class=\"files\">Archivos: ${f.joinToString(", ") { esc(it.name) }} <small>(van en el ZIP, carpeta adjuntos)</small></p>")
             }
             w.write("</div>")
-        } else if (pin.note.isNotBlank()) w.write("<p class=\"note\">${esc(pin.note)}</p>")
+        }
         val fields = pinFields(data, pin)
         if (fields.isNotEmpty()) {
             w.write("<dl>")
@@ -1133,6 +1284,8 @@ class ProjectExporter @Inject constructor(
             "dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;font-size:14px;margin:6px 0}dt{color:var(--mut)}dd{margin:0}" +
             ".row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:14px;margin-top:10px;align-items:start}figure{margin:0 0 10px}figure img{width:100%;border-radius:8px;display:block;cursor:zoom-in}figcaption{font-size:12px;color:var(--mut);margin-top:3px}" +
             ".tbl{overflow-x:auto;background:#fff;border-radius:12px}table{border-collapse:collapse;width:100%;font-size:14px}th{background:var(--brand);color:#fff;text-align:left;padding:8px}td{padding:7px 8px;border-top:1px solid var(--rule)}.num{text-align:right}td.num{font-weight:700}" +
+            ".blk{border-left:4px solid var(--b);background:var(--t);border-radius:0 10px 10px 0;padding:8px 12px;margin:10px 0}.blk h4{margin:0 0 2px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--b)}.blk .note{margin:2px 0}" +
+            ".ask{--b:#C0392B;--t:#FDF1F0}.fix{--b:#23824A;--t:#EFF8F2}.wait{--b:#7A808C;--t:#F4F5F7}.thumbs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.thumbs img{width:120px;height:90px;object-fit:cover;border-radius:6px;cursor:zoom-in}.files{font-size:13px;margin:6px 0 0}" +
             ".hist{margin:8px 0;font-size:14px}.hist summary{cursor:pointer;color:var(--brand);font-weight:600}.hist ul{margin:6px 0;padding-left:18px}.hist li{margin:2px 0}" +
             ".pin.rfi{border-radius:5px}.obs.rfi .num{border-radius:6px}.qa h4{margin:10px 0 2px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--brand)}" +
             ".pending{margin:4px 0;color:#D93F3F;font-style:italic}td.late{color:#D93F3F;font-weight:700}td .badge{background:var(--c);white-space:nowrap}" +
@@ -1149,6 +1302,9 @@ class ProjectExporter @Inject constructor(
 
         private val DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy")
         private val DATE_TIME = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+
+        /** Como [safeName] pero conserva la extensión y los puntos del nombre de archivo. */
+        fun safeFileName(s: String) = s.replace(Regex("""[\\/:*?"<>|]+"""), "_").trim().take(80).ifBlank { "archivo" }
 
         fun safeName(s: String) = s.replace(Regex("""[\\/:*?"<>|\s]+"""), "_").trim('_').take(60).ifBlank { "proyecto" }
 

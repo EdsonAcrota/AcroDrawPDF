@@ -122,6 +122,34 @@ class ProjectViewModel @Inject constructor(
     private val _exported = Channel<Pair<File, ExportKind>>(Channel.BUFFERED)
     val exported = _exported.receiveAsFlow()
 
+    /** PDF de pendientes listo para mandarlo por correo a un responsable. */
+    class Mail(val file: File, val to: String, val subject: String, val body: String)
+
+    private val _mail = Channel<Mail>(Channel.BUFFERED)
+    val mail = _mail.receiveAsFlow()
+
+    fun mailPerson(person: PersonEntity) {
+        if (_exporting.value != null || person.name.isBlank()) return
+        _exporting.value = "Preparando los pendientes de ${person.name}…"
+        viewModelScope.launch {
+            try {
+                val (file, subject, body) = exporter.exportForAssignee(projectId, person.name) { _exporting.value = it }
+                _mail.send(Mail(file, person.email, subject, body))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _messages.send("No se pudo preparar el PDF: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                _exporting.value = null
+            }
+        }
+    }
+
+    /** Fila nueva y vacía en la tabla de responsables. */
+    fun addEmptyPerson() {
+        viewModelScope.launch { personDao.upsert(PersonEntity(projectId = projectId, name = "")) }
+    }
+
     fun export(kind: ExportKind) {
         if (_exporting.value != null) return
         _exporting.value = "Preparando ${kind.label.lowercase()}…"

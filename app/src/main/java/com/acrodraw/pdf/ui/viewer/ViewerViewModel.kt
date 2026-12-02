@@ -44,6 +44,11 @@ import com.acrodraw.pdf.data.db.PinEventEntity
 import com.acrodraw.pdf.data.db.PinEventType
 import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.data.db.SpecialtyDao
+import com.acrodraw.pdf.data.db.AttachmentDao
+import com.acrodraw.pdf.data.db.AttachmentEntity
+import com.acrodraw.pdf.data.repo.AttachmentRepository
+import com.acrodraw.pdf.data.repo.PendingAttachment
+import com.acrodraw.pdf.data.export.ProjectExporter
 import com.acrodraw.pdf.data.db.SpecialtyEntity
 import com.acrodraw.pdf.data.pdf.PdfDocumentRenderer
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -71,6 +76,9 @@ class ViewerViewModel @Inject constructor(
     private val eventDao: PinEventDao,
     private val annotationDao: AnnotationDao,
     specialtyDao: SpecialtyDao,
+    private val attachmentDao: AttachmentDao,
+    private val attachments: AttachmentRepository,
+    private val exporter: ProjectExporter,
 ) : ViewModel() {
     private val documentId: String = checkNotNull(savedState["documentId"])
 
@@ -116,10 +124,17 @@ class ViewerViewModel @Inject constructor(
     fun eventsOf(pinId: String): Flow<List<PinEventEntity>> = eventDao.observeByPin(pinId)
 
     /** Subsanación o comentario registrado a mano; puede cambiar el estado. */
-    fun addEvent(pin: PinEntity, type: PinEventType, text: String, author: String, newStatus: PinStatus?) {
+    fun addEvent(pin: PinEntity, type: PinEventType, text: String, author: String, newStatus: PinStatus?, files: List<PendingAttachment> = emptyList()) {
         viewModelScope.launch {
             val changes = newStatus != null && newStatus != pin.status
-            eventDao.upsert(PinEventEntity(pinId = pin.id, type = type, text = text.trim(), author = author.trim(), status = if (changes) newStatus else null))
+            val event = PinEventEntity(pinId = pin.id, type = type, text = text.trim(), author = author.trim(), status = if (changes) newStatus else null)
+            eventDao.upsert(event)
+            if (files.isNotEmpty()) {
+                _addingPhoto.value = true
+                val failed = attachments.addAll(event.id, pin.id, files)
+                _addingPhoto.value = false
+                if (failed > 0) _messages.send(if (failed == 1) "No se pudo guardar un adjunto." else "No se pudieron guardar $failed adjuntos.")
+            }
             if (changes) {
                 val fresh = pinDao.get(pin.id) ?: pin
                 pinDao.upsert(fresh.copy(status = newStatus!!, updatedAt = System.currentTimeMillis()))
@@ -129,7 +144,37 @@ class ViewerViewModel @Inject constructor(
     }
 
     fun deleteEvent(event: PinEventEntity) {
-        viewModelScope.launch { eventDao.delete(event) }
+        viewModelScope.launch {
+            val files = attachmentDao.listByEvent(event.id)
+            eventDao.delete(event)
+            attachments.deleteFiles(files)
+        }
+    }
+
+    fun attachmentsOf(pinId: String): Flow<List<AttachmentEntity>> = attachmentDao.observeByPin(pinId)
+
+    fun attachmentName(uri: Uri) = attachments.displayName(uri)
+
+    /** PDF listo para enviar por correo al responsable. */
+    class Mail(val file: File, val to: String, val subject: String, val body: String)
+
+    private val _mail = Channel<Mail>(Channel.BUFFERED)
+    val mail = _mail.receiveAsFlow()
+
+    private val _sending = MutableStateFlow<String?>(null)
+    val sending = _sending.asStateFlow()
+
+    /** Arma el PDF de una observación para su responsable y abre el correo. */
+    fun mailPin(pin: PinEntity) {
+        val projectId = document.value?.projectId ?: return
+        val email = people.value.firstOrNull { it.name.trim().equals(pin.assignee.trim(), ignoreCase = true) }?.email.orEmpty()
+        viewModelScope.launch {
+            _sending.value = "Preparando el PDF…"
+            val result = runCatching { exporter.exportForAssignee(projectId, pin.assignee, pinId = pin.id) { _sending.value = it } }
+            _sending.value = null
+            result.onSuccess { (file, subject, body) -> _mail.send(Mail(file, email, subject, body)) }
+                .onFailure { _messages.send("No se pudo preparar el PDF: ${it.message ?: "error"}") }
+        }
     }
 
     /** Anotaciones del plano (todas las páginas). */
@@ -336,7 +381,13 @@ class ViewerViewModel @Inject constructor(
     }
 
     /** Copia de un pin borrado con sus fotos y campos, para poder deshacer. */
-    class DeletedPin(val pin: PinEntity, val photos: List<PhotoEntity>, val values: List<CustomFieldValueEntity>, val events: List<PinEventEntity>)
+    class DeletedPin(
+        val pin: PinEntity,
+        val photos: List<PhotoEntity>,
+        val values: List<CustomFieldValueEntity>,
+        val events: List<PinEventEntity>,
+        val attachments: List<AttachmentEntity>,
+    )
 
     private var lastDeleted: DeletedPin? = null
 
@@ -344,7 +395,7 @@ class ViewerViewModel @Inject constructor(
     fun deletePin(pin: PinEntity) {
         viewModelScope.launch {
             purgeDeleted()
-            lastDeleted = DeletedPin(pin, photoDao.listByPin(pin.id), fieldDao.listValues(pin.id), eventDao.listByPin(pin.id))
+            lastDeleted = DeletedPin(pin, photoDao.listByPin(pin.id), fieldDao.listValues(pin.id), eventDao.listByPin(pin.id), attachmentDao.listByPin(pin.id))
             pinDao.delete(pin)
         }
     }
@@ -358,6 +409,7 @@ class ViewerViewModel @Inject constructor(
                 photoDao.upsertAll(it.photos)
                 fieldDao.upsertValues(it.values)
                 eventDao.upsertAll(it.events)
+                attachmentDao.upsertAll(it.attachments)
             }
             lastDeleted = null
         }
@@ -366,6 +418,7 @@ class ViewerViewModel @Inject constructor(
     /** Ya no se puede deshacer: borra los archivos de las fotos del último pin eliminado. */
     fun purgeDeleted() {
         lastDeleted?.photos?.forEach { File(it.filePath).delete(); File(it.thumbnailPath).delete() }
+        lastDeleted?.attachments?.let { attachments.deleteFiles(it) }
         lastDeleted = null
     }
 

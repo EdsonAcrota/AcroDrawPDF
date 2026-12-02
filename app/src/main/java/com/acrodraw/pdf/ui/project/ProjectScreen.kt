@@ -121,6 +121,7 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
     var showExport by remember { mutableStateOf(false) }
     val context = LocalContext.current
     LaunchedEffect(Unit) { viewModel.exported.collect { (file, kind) -> shareExport(context, file, kind) } }
+    LaunchedEffect(Unit) { viewModel.mail.collect { m -> sendMail(context, m.file, m.to, m.subject, m.body) } }
     if (showExport) ExportDialog(onDismiss = { showExport = false }, onExport = { showExport = false; viewModel.export(it) })
     exporting?.let { ExportProgressDialog(it) }
 
@@ -237,12 +238,13 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
     }
 
     if (showPeople) {
-        PeopleDialog(
+        PeopleTable(
             people = people,
             specialties = allFolders.map { it.first }.filter { it.parentId == null },
             onSave = viewModel::savePerson,
-            onNew = viewModel::newPerson,
+            onAdd = viewModel::addEmptyPerson,
             onDelete = viewModel::deletePerson,
+            onMail = viewModel::mailPerson,
             onDismiss = { showPeople = false },
         )
     }

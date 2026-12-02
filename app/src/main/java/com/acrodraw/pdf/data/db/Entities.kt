@@ -316,3 +316,26 @@ data class AnnotationEntity(
     val weight: Float = 1f,
     val createdAt: Long = System.currentTimeMillis(),
 )
+
+/** Foto o archivo adjunto a un evento del historial (subsanación o comentario). */
+@Entity(
+    tableName = "attachments",
+    foreignKeys = [ForeignKey(PinEventEntity::class, ["id"], ["eventId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("eventId"), Index("pinId")],
+)
+data class AttachmentEntity(
+    @PrimaryKey val id: String = newId(),
+    val eventId: String,
+    /** Pin del evento, para leer los adjuntos de un pin de una sola vez. */
+    val pinId: String,
+    val isPhoto: Boolean,
+    /** Nombre original del archivo, como lo verá quien lo reciba. */
+    val name: String,
+    val mime: String,
+    val filePath: String,
+    val thumbnailPath: String? = null,
+    val width: Int = 0,
+    val height: Int = 0,
+    val sizeBytes: Long = 0,
+    val createdAt: Long = System.currentTimeMillis(),
+)

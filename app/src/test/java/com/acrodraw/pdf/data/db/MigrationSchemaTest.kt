@@ -6,15 +6,15 @@ import org.junit.Test
 import java.io.File
 
 /**
- * La migración 4 → 5 se escribió a mano: aquí se compara con el SQL que Room exporta para la
- * versión 5. Si alguien cambia una de las tablas nuevas sin actualizar la migración, falla.
+ * Las migraciones 4 → 5 y 5 → 6 se escribieron a mano: aquí se comparan con el SQL que Room
+ * exporta para la última versión. Si alguien cambia una de las tablas nuevas sin actualizar la migración, falla.
  */
 class MigrationSchemaTest {
     private val schema: String by lazy {
         val file = listOf("schemas", "app/schemas")
-            .map { File(it, "com.acrodraw.pdf.data.db.AcroDrawDatabase/5.json") }
+            .map { File(it, "com.acrodraw.pdf.data.db.AcroDrawDatabase/6.json") }
             .firstOrNull { it.exists() }
-        assertTrue("No se encontró el esquema exportado de la versión 5", file != null)
+        assertTrue("No se encontró el esquema exportado de la versión 6", file != null)
         file!!.readText()
     }
 
@@ -41,5 +41,15 @@ class MigrationSchemaTest {
             indexSql("annotations", "index_annotations_documentId_pageIndex"),
         )
         assertEquals(expected, MIGRATION_4_5_SQL)
+    }
+
+    @Test
+    fun migration5to6MatchesRoomSchema() {
+        val expected = listOf(
+            tableSql("attachments"),
+            indexSql("attachments", "index_attachments_eventId"),
+            indexSql("attachments", "index_attachments_pinId"),
+        )
+        assertEquals(expected, MIGRATION_5_6_SQL)
     }
 }

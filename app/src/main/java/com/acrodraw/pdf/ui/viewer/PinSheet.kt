@@ -67,6 +67,11 @@ import com.acrodraw.pdf.data.db.PinEventEntity
 import com.acrodraw.pdf.data.db.PinEventType
 import com.acrodraw.pdf.data.db.SpecialtyEntity
 import com.acrodraw.pdf.ui.components.PersonField
+import com.acrodraw.pdf.ui.components.DictationButton
+import com.acrodraw.pdf.ui.components.appendDictation
+import com.acrodraw.pdf.data.db.AttachmentEntity
+import com.acrodraw.pdf.data.repo.PendingAttachment
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material3.DatePicker
@@ -106,10 +111,13 @@ fun PinSheet(
     preferredSpecialty: String? = null,
     events: List<PinEventEntity> = emptyList(),
     onAddPerson: (String) -> Unit = {},
-    onAddEvent: (type: PinEventType, text: String, author: String, newStatus: PinStatus?) -> Unit = { _, _, _, _ -> },
+    onAddEvent: (type: PinEventType, text: String, author: String, newStatus: PinStatus?, files: List<PendingAttachment>) -> Unit = { _, _, _, _, _ -> },
     onDeleteEvent: (PinEventEntity) -> Unit = {},
+    attachments: Map<String, List<AttachmentEntity>> = emptyMap(),
+    nameOf: (Uri) -> String = { it.lastPathSegment ?: "archivo" },
+    onMail: (() -> Unit)? = null,
 ) {
-    var registering by remember { mutableStateOf(false) }
+    var registering by remember { mutableStateOf<PinEventType?>(null) }
     var cameraFile by remember { mutableStateOf<File?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val f = cameraFile
@@ -192,15 +200,18 @@ fun PinSheet(
             }
         }
 
-        SectionLabel(if (rfi) "Pregunta" else "Observación")
-        OutlinedTextField(
-            value = note,
-            onValueChange = { note = it; save { p -> p } },
-            placeholder = { Text(if (rfi) "¿Qué se necesita aclarar? Cita planos, ejes o especificaciones…" else "Describe lo observado, ubicación, medidas…") },
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            minLines = 3,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Spacer(Modifier.height(20.dp))
+        BlockCard(if (rfi) "Pregunta" else "Observación", AskColor) {
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it; save { p -> p } },
+                placeholder = { Text(if (rfi) "¿Qué se necesita aclarar? Cita planos, ejes o especificaciones…" else "Describe lo observado, ubicación, medidas…") },
+                trailingIcon = { DictationButton { note = appendDictation(note, it); save { p -> p } } },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                minLines = 3,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
 
         SectionLabel(if (rfi) "Responde" else "Responsable")
         PersonField(
@@ -255,8 +266,18 @@ fun PinSheet(
             ) { DatePicker(state) }
         }
 
+        if (onMail != null) {
+            Spacer(Modifier.height(4.dp))
+            OutlinedButton(onClick = onMail, enabled = assignee.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.Email, null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (assignee.isBlank()) "Asigna un responsable para enviarle esta observación" else "Enviar por correo a ${assignee.trim()}", maxLines = 1)
+            }
+        }
+
         if (rfi) {
-            SectionLabel("Respuesta")
+            Spacer(Modifier.height(20.dp))
+            BlockCard("Respuesta", if (answer.isBlank()) MaterialTheme.colorScheme.outline else FixColor) {
             OutlinedTextField(
                 value = answer,
                 onValueChange = { text ->
@@ -270,6 +291,13 @@ fun PinSheet(
                     }
                 },
                 placeholder = { Text("Respuesta del proyectista") },
+                trailingIcon = {
+                    DictationButton { spoken ->
+                        val first = answer.isBlank()
+                        answer = appendDictation(answer, spoken)
+                        save { p -> if (first && p.answeredAt == null) p.copy(answeredAt = System.currentTimeMillis(), status = if (p.status == PinStatus.OPEN) PinStatus.RESOLVED else p.status) else p }
+                    }
+                },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 minLines = 3,
                 modifier = Modifier.fillMaxWidth(),
@@ -293,21 +321,36 @@ fun PinSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            }
+        }
+
+        if (!rfi) {
+            SectionLabel("Subsanación")
+            FixList(
+                pin = pin,
+                fixes = events.filter { it.type == PinEventType.FIX },
+                attachments = attachments,
+                onRegister = { registering = PinEventType.FIX },
+                onDelete = onDeleteEvent,
+            )
         }
 
         SectionLabel("Historial")
-        PinHistory(pin = pin, events = events, onRegister = { registering = true }, onDelete = onDeleteEvent)
-        if (registering) {
+        PinHistory(pin = pin, events = events, attachments = attachments, onComment = { registering = PinEventType.COMMENT }, onDelete = onDeleteEvent)
+        registering?.let { type ->
             EventDialog(
                 pin = withLocal(current),
+                type = type,
                 people = people,
                 specialties = specialties,
                 preferredSpecialty = preferredSpecialty,
+                newCameraTarget = newCameraTarget,
+                nameOf = nameOf,
                 onAddPerson = onAddPerson,
-                onDismiss = { registering = false },
-                onSave = { type, text, author, status ->
-                    onAddEvent(type, text, author, status)
-                    registering = false
+                onDismiss = { registering = null },
+                onSave = { text, author, status, files ->
+                    onAddEvent(type, text, author, status, files)
+                    registering = null
                 },
             )
         }

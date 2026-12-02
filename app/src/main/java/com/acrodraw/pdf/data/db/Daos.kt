@@ -269,6 +269,12 @@ interface ExportDao {
 
     @Query("SELECT * FROM people WHERE projectId = :projectId ORDER BY name COLLATE NOCASE")
     suspend fun people(projectId: String): List<PersonEntity>
+
+    @Query(
+        "SELECT attachments.* FROM attachments JOIN pins ON pins.id = attachments.pinId JOIN documents ON documents.id = pins.documentId " +
+            "WHERE documents.projectId = :projectId ORDER BY attachments.createdAt",
+    )
+    suspend fun attachments(projectId: String): List<AttachmentEntity>
 }
 
 @Dao
@@ -314,4 +320,22 @@ interface AnnotationDao {
 
     @Delete
     suspend fun delete(annotation: AnnotationEntity)
+}
+
+@Dao
+interface AttachmentDao {
+    @Query("SELECT * FROM attachments WHERE pinId = :pinId ORDER BY createdAt")
+    fun observeByPin(pinId: String): Flow<List<AttachmentEntity>>
+
+    @Query("SELECT * FROM attachments WHERE pinId = :pinId")
+    suspend fun listByPin(pinId: String): List<AttachmentEntity>
+
+    @Query("SELECT * FROM attachments WHERE eventId = :eventId")
+    suspend fun listByEvent(eventId: String): List<AttachmentEntity>
+
+    @Upsert
+    suspend fun upsert(attachment: AttachmentEntity)
+
+    @Upsert
+    suspend fun upsertAll(attachments: List<AttachmentEntity>)
 }

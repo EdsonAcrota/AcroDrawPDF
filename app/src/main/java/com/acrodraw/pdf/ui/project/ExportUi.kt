@@ -96,3 +96,19 @@ fun shareExport(context: Context, file: File, kind: ExportKind) {
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     context.startActivity(Intent.createChooser(send, "Compartir ${kind.label.lowercase()}"))
 }
+
+/**
+ * Abre el correo (Gmail u otro) con el PDF adjunto, el destinatario, el asunto y el texto
+ * listos. La persona revisa y envía desde su propia cuenta.
+ */
+fun sendMail(context: Context, file: File, to: String, subject: String, body: String) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("application/pdf")
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .putExtra(Intent.EXTRA_SUBJECT, subject)
+        .putExtra(Intent.EXTRA_TEXT, body)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    if (to.isNotBlank()) send.putExtra(Intent.EXTRA_EMAIL, arrayOf(to.trim()))
+    context.startActivity(Intent.createChooser(send, "Enviar por correo"))
+}

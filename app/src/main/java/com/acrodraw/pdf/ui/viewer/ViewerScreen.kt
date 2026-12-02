@@ -108,6 +108,8 @@ import com.acrodraw.pdf.data.measure.NPoint
 import com.acrodraw.pdf.data.db.PinEntity
 import com.acrodraw.pdf.data.db.PinStatus
 import com.acrodraw.pdf.data.db.rfiCode
+import com.acrodraw.pdf.ui.project.ExportProgressDialog
+import com.acrodraw.pdf.ui.project.sendMail
 import com.acrodraw.pdf.data.db.AnnotationEntity
 import com.acrodraw.pdf.data.db.AnnotationType
 import com.acrodraw.pdf.data.db.SpecialtyEntity
@@ -234,6 +236,9 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
         }
     }
     LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(Unit) { viewModel.mail.collect { m -> sendMail(context, m.file, m.to, m.subject, m.body) } }
+    val sending by viewModel.sending.collectAsStateWithLifecycle()
+    sending?.let { ExportProgressDialog(it) }
 
     suspend fun animateView(targetZoom: Float, targetPan: Offset) {
         val z0 = zoom
@@ -823,6 +828,7 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
             val photos by remember(selected.id) { viewModel.photosOf(selected.id) }.collectAsStateWithLifecycle(emptyList())
             val values by remember(selected.id) { viewModel.valuesOf(selected.id) }.collectAsStateWithLifecycle(emptyMap())
             val events by remember(selected.id) { viewModel.eventsOf(selected.id) }.collectAsStateWithLifecycle(emptyList())
+            val pinFiles by remember(selected.id) { viewModel.attachmentsOf(selected.id) }.collectAsStateWithLifecycle(emptyList())
             val docSpecialty = document?.specialtyId
             PinSheet(
                 pin = selected,
@@ -841,7 +847,10 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                 preferredSpecialty = topSpecialty(docSpecialty, allFolders),
                 events = events,
                 onAddPerson = { name -> viewModel.addPerson(name, topSpecialty(docSpecialty, allFolders)) },
-                onAddEvent = { type, text, author, status -> viewModel.addEvent(selected, type, text, author, status) },
+                onAddEvent = { type, text, author, status, files -> viewModel.addEvent(selected, type, text, author, status, files) },
+                attachments = pinFiles.groupBy { it.eventId },
+                nameOf = viewModel::attachmentName,
+                onMail = { viewModel.mailPin(selected) },
                 onDeleteEvent = viewModel::deleteEvent,
                 onDelete = {
                     val removed = selected

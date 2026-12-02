@@ -24,10 +24,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import com.acrodraw.pdf.data.db.PersonEntity
 import com.acrodraw.pdf.data.db.SpecialtyEntity
 
-/** "Ing. Pérez · Estructuras · Supervisión" */
+/** "Especialidad: Estructuras · Supervisor · Empresa" */
 fun PersonEntity.detail(specialties: List<SpecialtyEntity>): String =
     listOfNotNull(
-        specialties.firstOrNull { it.id == specialtyId }?.name,
+        specialties.firstOrNull { it.id == specialtyId }?.name?.let { "Especialidad: $it" },
         role.takeIf { it.isNotBlank() },
         company.takeIf { it.isNotBlank() },
     ).joinToString(" · ")
@@ -51,17 +51,20 @@ fun PersonField(
     onAddToCatalog: ((String) -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    // Al abrir la lista se ven todos; solo se filtra mientras se escribe.
+    var typing by remember { mutableStateOf(false) }
     val query = value.trim()
     val matches = people
-        .filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) || it.company.contains(query, ignoreCase = true) || it.role.contains(query, ignoreCase = true) }
+        .filter { it.name.isNotBlank() }
+        .filter { !typing || query.isEmpty() || it.name.contains(query, ignoreCase = true) || it.company.contains(query, ignoreCase = true) || it.role.contains(query, ignoreCase = true) }
         .sortedWith(compareBy({ it.specialtyId != preferredSpecialty }, { it.name.lowercase() }))
         .take(30)
     val exact = people.any { it.name.equals(query, ignoreCase = true) }
     val canAdd = onAddToCatalog != null && query.isNotEmpty() && !exact
-    ExposedDropdownMenuBox(expanded = expanded && (matches.isNotEmpty() || canAdd), onExpandedChange = { expanded = it }, modifier = modifier) {
+    ExposedDropdownMenuBox(expanded = expanded && (matches.isNotEmpty() || canAdd), onExpandedChange = { expanded = it; if (it) typing = false }, modifier = modifier) {
         OutlinedTextField(
             value = value,
-            onValueChange = { onValueChange(it); expanded = true },
+            onValueChange = { onValueChange(it); typing = true; expanded = true },
             label = label?.let { { Text(it) } },
             placeholder = placeholder?.let { { Text(it) } },
             singleLine = true,

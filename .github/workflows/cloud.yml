@@ -1,0 +1,66 @@
+name: Nube (API en Neon)
+
+on:
+  pull_request:
+    paths: [ "cloud/**", ".github/workflows/cloud.yml" ]
+  push:
+    branches: [ main ]
+    paths: [ "cloud/**", ".github/workflows/cloud.yml" ]
+  workflow_dispatch:
+
+concurrency:
+  group: cloud-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: cloud
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: test
+        ports: [ "5432:5432" ]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: cloud/package-lock.json
+      - run: npm ci
+      - name: Revisar tipos
+        run: npm run typecheck
+      - name: Pruebas de la API
+        run: npm test
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/test
+
+  # Despliega solo desde main (al mergear) o a mano desde la pestaña Actions.
+  deploy:
+    needs: test
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: cloud/package-lock.json
+      - run: npm ci
+      - name: Desplegar en Neon (proyecto misty-field-97983273, rama production)
+        run: npx neon deploy --project-id misty-field-97983273 --branch production --update-existing --allow-protected --no-env-pull
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+      - name: Mostrar la URL de la API
+        run: npx neon functions list --project-id misty-field-97983273 --branch production || true
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}

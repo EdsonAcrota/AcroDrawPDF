@@ -17,6 +17,9 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import com.acrodraw.pdf.ui.account.AccountDialog
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.AlertDialog
@@ -63,7 +66,11 @@ fun HomeScreen(onOpenProject: (String) -> Unit, viewModel: HomeViewModel = hiltV
     val projects by viewModel.projects.collectAsStateWithLifecycle()
     var creating by rememberSaveable { mutableStateOf(false) }
     var listMode by rememberSaveable { mutableStateOf(false) }
+    var showAccount by rememberSaveable { mutableStateOf(false) }
+    val account by viewModel.account.collectAsStateWithLifecycle()
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
+    if (showAccount) AccountDialog(onDismiss = { showAccount = false })
 
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -71,6 +78,10 @@ fun HomeScreen(onOpenProject: (String) -> Unit, viewModel: HomeViewModel = hiltV
             LargeTopAppBar(
                 title = { Text("Proyectos") },
                 actions = {
+                    IconButton(onClick = { showAccount = true }) {
+                        if (account != null) Icon(Icons.Outlined.CloudDone, "Cuenta y nube (conectado)")
+                        else Icon(Icons.Outlined.CloudOff, "Cuenta y nube")
+                    }
                     IconButton(onClick = { listMode = !listMode }) {
                         if (listMode) Icon(Icons.Outlined.GridView, "Ver como vista previa")
                         else Icon(Icons.AutoMirrored.Outlined.ViewList, "Ver como lista")

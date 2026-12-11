@@ -19,6 +19,10 @@ data class ProjectEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = createdAt,
     val archived: Boolean = false,
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 /**
@@ -38,6 +42,12 @@ data class SpecialtyEntity(
     val sortOrder: Int = 0,
     /** Carpeta madre; null = especialidad de primer nivel. */
     val parentId: String? = null,
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 /** Especialidades que se crean con cada proyecto nuevo (nombre y color). */
@@ -72,6 +82,12 @@ data class DocumentEntity(
     @ColumnInfo(defaultValue = "0") val firstPage: Int = 0,
     /** Especialidad; null = "Sin especialidad". Sin clave foránea para poder migrar sin recrear la tabla. */
     val specialtyId: String? = null,
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 @Entity(
@@ -87,6 +103,12 @@ data class PageEntity(
     val heightPt: Float,
     val rotation: Int = 0,
     val label: String = "",
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 @Entity(
@@ -100,6 +122,12 @@ data class CategoryEntity(
     val name: String,
     val colorArgb: Long,
     val icon: String = "",
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 enum class PinStatus { OPEN, IN_PROGRESS, RESOLVED, DISMISSED }
@@ -137,6 +165,10 @@ data class PinEntity(
     val answer: String? = null,
     val answeredBy: String? = null,
     val answeredAt: Long? = null,
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 /** Código visible: "RFI-007" si es RFI, si no null. */
@@ -162,6 +194,12 @@ data class PhotoEntity(
     val width: Int,
     val height: Int,
     val sortOrder: Int = 0,
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 enum class FieldType { TEXT, NUMBER, DATE, CHOICE, BOOLEAN }
@@ -180,6 +218,12 @@ data class CustomFieldEntity(
     /** Opciones separadas por "\n" cuando el tipo es CHOICE. */
     val options: String = "",
     val sortOrder: Int = 0,
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 @Entity(
@@ -195,6 +239,12 @@ data class CustomFieldValueEntity(
     val pinId: String,
     val fieldId: String,
     val value: String,
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 enum class ScaleMethod { TWO_POINTS, RATIO }
@@ -214,6 +264,12 @@ data class PageScaleEntity(
     val metersPerPoint: Double,
     val displayUnit: LengthUnit = LengthUnit.M,
     val ratioLabel: String = "",
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 enum class MeasurementType { DISTANCE, POLYLINE, AREA }
@@ -238,6 +294,12 @@ data class MeasurementEntity(
     val label: String = "",
     val pinId: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 // ---------------------------------------------------------------- Catálogo de responsables
@@ -261,6 +323,12 @@ data class PersonEntity(
     val specialtyId: String? = null,
     val email: String = "",
     val phone: String = "",
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 // ---------------------------------------------------------------- Historial de cada pin
@@ -293,6 +361,12 @@ data class PinEventEntity(
     /** Estado en que quedó la observación con este evento, si cambió. */
     val status: PinStatus? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 // ---------------------------------------------------------------- Anotaciones sobre el plano
@@ -319,6 +393,12 @@ data class AnnotationEntity(
     /** Grosor relativo: 1 normal, 2 grueso. */
     val weight: Float = 1f,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )
 
 /** Foto o archivo adjunto a un evento del historial (subsanación o comentario). */
@@ -342,4 +422,10 @@ data class AttachmentEntity(
     val height: Int = 0,
     val sizeBytes: Long = 0,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Último cambio local o remoto; sirve para resolver conflictos al sincronizar. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /** Borrado lógico: la fila se oculta pero se conserva para sincronizar y restaurar. */
+    val deletedAt: Long? = null,
+    /** Tiene cambios locales que aún no se suben a la nube. */
+    @ColumnInfo(defaultValue = "1") val dirty: Boolean = true,
 )

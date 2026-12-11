@@ -10,6 +10,7 @@ import com.acrodraw.pdf.data.db.ProjectEntity
 import com.acrodraw.pdf.data.db.DEFAULT_SPECIALTIES
 import com.acrodraw.pdf.data.db.SpecialtyDao
 import com.acrodraw.pdf.data.db.SpecialtyEntity
+import com.acrodraw.pdf.data.repo.TrashRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -32,7 +33,12 @@ class HomeViewModel @Inject constructor(
     private val specialtyDao: SpecialtyDao,
     documentDao: DocumentDao,
     pinDao: PinDao,
+    trash: TrashRepository,
 ) : ViewModel() {
+    init {
+        // Lo borrado hace más de 30 días se elimina de verdad (filas y archivos).
+        viewModelScope.launch { runCatching { trash.purgeOld() } }
+    }
 
     /** null mientras carga; lista vacía si no hay proyectos. */
     val projects: StateFlow<List<ProjectSummary>?> = combine(

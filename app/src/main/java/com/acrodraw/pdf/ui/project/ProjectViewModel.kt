@@ -84,7 +84,7 @@ class ProjectViewModel @Inject constructor(
     }
 
     fun deletePerson(person: PersonEntity) {
-        viewModelScope.launch { personDao.delete(person) }
+        viewModelScope.launch { personDao.delete(person.id) }
     }
 
     /** Campos adicionales de los pines de este proyecto. */
@@ -102,7 +102,7 @@ class ProjectViewModel @Inject constructor(
 
     /** Borra el campo y sus valores en todos los pines. */
     fun deleteField(field: CustomFieldEntity) {
-        viewModelScope.launch { fieldDao.delete(field) }
+        viewModelScope.launch { fieldDao.delete(field.id) }
     }
 
     private val _busy = MutableStateFlow(false)
@@ -224,7 +224,18 @@ class ProjectViewModel @Inject constructor(
     fun delete(document: DocumentEntity) {
         viewModelScope.launch {
             documents.delete(document)
-            _messages.send("Plano «${document.name}» eliminado.")
+            _messages.send("Plano «${document.name}» enviado a la papelera.")
+        }
+    }
+
+    /** Planos borrados en los últimos 30 días, para restaurarlos. */
+    val deletedDocuments = documentDao.observeDeleted(projectId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun restore(document: DocumentEntity) {
+        viewModelScope.launch {
+            documents.restore(document.id)
+            _messages.send("Plano «${document.name}» restaurado.")
         }
     }
 
@@ -254,7 +265,7 @@ class ProjectViewModel @Inject constructor(
         viewModelScope.launch {
             documentDao.moveFolderContents(folder.id, folder.parentId)
             specialtyDao.reparentChildren(folder.id, folder.parentId)
-            specialtyDao.delete(folder)
+            specialtyDao.delete(folder.id)
         }
     }
 }

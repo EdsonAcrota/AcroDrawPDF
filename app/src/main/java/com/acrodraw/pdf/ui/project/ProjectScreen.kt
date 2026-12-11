@@ -97,6 +97,7 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
     val fields by viewModel.fields.collectAsStateWithLifecycle()
     var showFields by remember { mutableStateOf(false) }
     var showPeople by remember { mutableStateOf(false) }
+    var showTrash by remember { mutableStateOf(false) }
     var showSpecialtyMail by remember { mutableStateOf(false) }
     val people by viewModel.people.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
@@ -178,6 +179,11 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
                                     leadingIcon = { Icon(Icons.Outlined.Tune, null) },
                                     onClick = { more = false; showFields = true },
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("Papelera") },
+                                    leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+                                    onClick = { more = false; showTrash = true },
+                                )
                             }
                         }
                     },
@@ -253,6 +259,11 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
         )
     }
 
+    if (showTrash) {
+        val deleted by viewModel.deletedDocuments.collectAsStateWithLifecycle()
+        TrashDialog(deleted = deleted, onRestore = viewModel::restore, onDismiss = { showTrash = false })
+    }
+
     if (showPeople) {
         PeopleTable(
             people = people,
@@ -297,7 +308,7 @@ fun ProjectScreen(onBack: () -> Unit, onOpenDocument: (String) -> Unit, viewMode
         )
         is ProjectDialog.Delete -> ConfirmDialog(
             title = "¿Eliminar plano?",
-            message = "Se borrará «${d.doc.name}» con todas sus observaciones. No se puede deshacer.",
+            message = "«${d.doc.name}» y sus observaciones irán a la papelera. Podrás restaurarlo durante 30 días desde ⋮ > Papelera.",
             confirm = "Eliminar",
             onDismiss = { dialog = null },
             onConfirm = { viewModel.delete(d.doc); dialog = null },

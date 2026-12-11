@@ -74,7 +74,7 @@ class AttachmentRepository @Inject constructor(
         }.getOrDefault(false)
     }
 
-    /** Borra los archivos en disco (las filas se van con el evento). */
+    /** Borra los archivos en disco; lo usa la papelera al eliminar definitivamente. */
     fun deleteFiles(list: List<AttachmentEntity>) {
         list.forEach { a ->
             val f = File(a.filePath)

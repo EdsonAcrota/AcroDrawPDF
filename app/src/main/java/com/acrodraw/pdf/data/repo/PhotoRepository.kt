@@ -95,9 +95,8 @@ class PhotoRepository @Inject constructor(
     suspend fun updateCaption(photo: PhotoEntity, caption: String) = photoDao.upsert(photo.copy(caption = caption))
 
     suspend fun delete(photo: PhotoEntity) = withContext(Dispatchers.IO) {
-        photoDao.delete(photo)
-        File(photo.filePath).delete()
-        File(photo.thumbnailPath).delete()
+        // Borrado lógico: el archivo se elimina al vaciar la papelera.
+        photoDao.delete(photo.id)
     }
 
     private fun scaleAndRotate(src: Bitmap, maxSide: Int, rotation: Float): Bitmap {

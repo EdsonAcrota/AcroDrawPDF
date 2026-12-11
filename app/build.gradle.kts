@@ -76,4 +76,5 @@ dependencies {
     implementation(libs.androidx.exifinterface)
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
+    testImplementation(libs.sqlite.jdbc)
 }

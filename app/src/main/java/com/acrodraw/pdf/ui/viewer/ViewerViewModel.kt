@@ -145,9 +145,8 @@ class ViewerViewModel @Inject constructor(
 
     fun deleteEvent(event: PinEventEntity) {
         viewModelScope.launch {
-            val files = attachmentDao.listByEvent(event.id)
-            eventDao.delete(event)
-            attachments.deleteFiles(files)
+            // Borrado lógico: los adjuntos se ocultan con el evento; sus archivos se eliminan al vaciar la papelera.
+            eventDao.delete(event.id)
         }
     }
 
@@ -202,7 +201,7 @@ class ViewerViewModel @Inject constructor(
     fun deleteAnnotation(a: AnnotationEntity) {
         viewModelScope.launch {
             lastDeletedAnnotation = a
-            annotationDao.delete(a)
+            annotationDao.delete(a.id)
         }
     }
 
@@ -293,7 +292,7 @@ class ViewerViewModel @Inject constructor(
     }
 
     fun deleteMeasurement(m: MeasurementEntity) {
-        viewModelScope.launch { measureDao.deleteMeasurement(m) }
+        viewModelScope.launch { measureDao.deleteMeasurement(m.id) }
     }
 
     private val openMutex = Mutex()
@@ -384,46 +383,14 @@ class ViewerViewModel @Inject constructor(
         }
     }
 
-    /** Copia de un pin borrado con sus fotos y campos, para poder deshacer. */
-    class DeletedPin(
-        val pin: PinEntity,
-        val photos: List<PhotoEntity>,
-        val values: List<CustomFieldValueEntity>,
-        val events: List<PinEventEntity>,
-        val attachments: List<AttachmentEntity>,
-    )
-
-    private var lastDeleted: DeletedPin? = null
-
-    /** Borra el pin. Los archivos de sus fotos se conservan hasta que ya no se pueda deshacer. */
+    /** Borra el pin (borrado lógico): sus fotos, campos e historial se ocultan con él. */
     fun deletePin(pin: PinEntity) {
-        viewModelScope.launch {
-            purgeDeleted()
-            lastDeleted = DeletedPin(pin, photoDao.listByPin(pin.id), fieldDao.listValues(pin.id), eventDao.listByPin(pin.id), attachmentDao.listByPin(pin.id))
-            pinDao.delete(pin)
-        }
+        viewModelScope.launch { pinDao.delete(pin.id) }
     }
 
-    /** Deshacer: vuelve a insertar el pin con sus fotos y campos. */
+    /** Deshacer: el pin vuelve con todo lo que se borró junto con él. */
     fun restorePin(pin: PinEntity) {
-        viewModelScope.launch {
-            val snapshot = lastDeleted?.takeIf { it.pin.id == pin.id }
-            pinDao.upsert(pin)
-            snapshot?.let {
-                photoDao.upsertAll(it.photos)
-                fieldDao.upsertValues(it.values)
-                eventDao.upsertAll(it.events)
-                attachmentDao.upsertAll(it.attachments)
-            }
-            lastDeleted = null
-        }
-    }
-
-    /** Ya no se puede deshacer: borra los archivos de las fotos del último pin eliminado. */
-    fun purgeDeleted() {
-        lastDeleted?.photos?.forEach { File(it.filePath).delete(); File(it.thumbnailPath).delete() }
-        lastDeleted?.attachments?.let { attachments.deleteFiles(it) }
-        lastDeleted = null
+        viewModelScope.launch { pinDao.restore(pin.id) }
     }
 
     private suspend fun touchProject() {
@@ -442,7 +409,6 @@ class ViewerViewModel @Inject constructor(
     }
 
     override fun onCleared() {
-        purgeDeleted()
         renderer?.close()
         renderer = null
     }

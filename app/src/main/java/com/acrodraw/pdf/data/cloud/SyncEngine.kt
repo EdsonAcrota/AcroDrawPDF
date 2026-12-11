@@ -39,7 +39,9 @@ class SyncEngine @Inject constructor(
     @ApplicationContext context: Context,
     private val room: AcroDrawDatabase,
     private val auth: AuthRepository,
+    private val files: FileSync,
 ) {
+    private val filesDir = context.filesDir
     private val prefs = context.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE)
     private val mutex = Mutex()
     private val _status = MutableStateFlow(SyncStatus(lastSuccess = prefs.getLong(KEY_LAST, 0)))
@@ -55,13 +57,15 @@ class SyncEngine @Inject constructor(
         }
         _status.value = _status.value.copy(running = true, lastError = null)
         try {
-            withContext(Dispatchers.IO) {
+            val fileResult = withContext(Dispatchers.IO) {
                 pushAll(api)
                 pullAll(api)
+                files.run(api) { authHeaders() }
             }
             val now = System.currentTimeMillis()
             prefs.edit().putLong(KEY_LAST, now).apply()
-            _status.value = SyncStatus(lastSuccess = now, pending = countPending())
+            val warning = if (fileResult.failed > 0) "${fileResult.failed} archivos no se pudieron sincronizar; se reintentará." else null
+            _status.value = SyncStatus(lastSuccess = now, pending = countPending(), lastError = warning)
             true
         } catch (e: Exception) {
             _status.value = _status.value.copy(running = false, lastError = e.message ?: e.javaClass.simpleName, pending = countPending())
@@ -70,7 +74,10 @@ class SyncEngine @Inject constructor(
     }
 
     /** Al cerrar sesión se olvida el marcador: otra cuenta empezará desde cero. */
-    fun forgetCursor() = prefs.edit().remove(KEY_CURSOR).apply()
+    suspend fun forgetCursor() {
+        prefs.edit().remove(KEY_CURSOR).apply()
+        withContext(Dispatchers.IO) { files.forget() }
+    }
 
     suspend fun refreshPending() {
         val n = withContext(Dispatchers.IO) { countPending() }
@@ -188,7 +195,10 @@ class SyncEngine @Inject constructor(
         val columns = columnsOf(table)
         for (key in data.keys()) {
             if (key !in columns || key == "dirty") continue
-            when (val v = data.get(key)) {
+            val raw = data.get(key)
+            // Las rutas de archivos vienen del otro teléfono: se llevan a la carpeta de este.
+            val v = if (raw is String && (key == "filePath" || key == "thumbnailPath")) FileSync.localize(filesDir, raw) else raw
+            when (v) {
                 JSONObject.NULL -> values.putNull(key)
                 is Int -> values.put(key, v.toLong())
                 is Long -> values.put(key, v)

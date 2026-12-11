@@ -1,0 +1,35 @@
+import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+
+/** URLs firmadas para subir y bajar archivos directo al almacenamiento, sin pasar por la API. */
+export interface FileSigner {
+  upload(key: string, contentType: string): Promise<string>;
+  download(key: string): Promise<string>;
+}
+
+export const URL_TTL_SECONDS = 15 * 60;
+
+/** Claves permitidas: letras, números, punto, guion, guion bajo y barras; sin "..". */
+const KEY_RE = /^[A-Za-z0-9._\-/]{1,300}$/;
+
+/** Cada usuario solo ve su propia carpeta: la clave real siempre empieza con su id. */
+export function userKey(userId: string, key: string): string {
+  if (!KEY_RE.test(key) || key.includes("..") || key.startsWith("/")) throw new Error("Clave de archivo inválida");
+  return `${encodeURIComponent(userId)}/${key}`;
+}
+
+export function s3Signer(env: NodeJS.ProcessEnv = process.env): FileSigner {
+  const bucket = env.FILES_BUCKET;
+  if (!bucket) throw new Error("Falta FILES_BUCKET");
+  const client = new S3Client({
+    region: env.AWS_REGION,
+    endpoint: env.AWS_ENDPOINT_URL_S3,
+    credentials: { accessKeyId: env.AWS_ACCESS_KEY_ID!, secretAccessKey: env.AWS_SECRET_ACCESS_KEY! },
+    forcePathStyle: true,
+  });
+  return {
+    upload: (key, contentType) =>
+      getSignedUrl(client, new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType }), { expiresIn: URL_TTL_SECONDS }),
+    download: (key) => getSignedUrl(client, new GetObjectCommand({ Bucket: bucket, Key: key }), { expiresIn: URL_TTL_SECONDS }),
+  };
+}

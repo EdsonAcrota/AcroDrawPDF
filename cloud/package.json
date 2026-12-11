@@ -1,0 +1,26 @@
+{
+  "name": "acrodraw-cloud",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "deploy": "neon deploy --project-id misty-field-97983273 --branch production --update-existing --allow-protected --no-env-pull"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
+    "@neon/config": "^1.14.20",
+    "@neon/functions": "^0.11.0",
+    "hono": "^4.13.24",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "neon": "^9.15.5",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

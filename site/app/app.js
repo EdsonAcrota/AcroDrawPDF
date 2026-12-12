@@ -31,11 +31,68 @@ async function signIn(email, password, name = null) {
     body: JSON.stringify(signUp ? { name: name || email.split("@")[0], email, password } : { email, password }),
   });
   const body = await res.json().catch(() => ({}));
+  if (!res.ok && (body.code || "").includes("EMAIL_NOT_VERIFIED")) throw new NeedsCode(email, password, false);
   if (!res.ok) throw new Error(authError(res.status, body, signUp));
-  session = body.token || res.headers.get("set-auth-token") || "";
+  const token = body.token || res.headers.get("set-auth-token") || "";
+  if (signUp && (!token || body.user?.emailVerified === false)) throw new NeedsCode(email, password, true);
+  keepSession(token, body.user?.email || email);
+}
+
+function keepSession(token, email) {
+  session = token || "";
   if (session) sessionStorage.setItem("acrodraw.session", session);
-  localStorage.setItem("acrodraw.email", body.user?.email || email);
+  localStorage.setItem("acrodraw.email", email);
   jwt = null;
+}
+
+/** Neon Auth pide confirmar el correo con el código que envía antes de dejar entrar. */
+class NeedsCode extends Error {
+  constructor(email, password, sent) {
+    super("NEEDS_CODE");
+    Object.assign(this, { email, password, sent });
+  }
+}
+
+let pending = null; // { email, password } mientras se espera el código
+
+async function authPost(path, payload) {
+  const res = await fetch(`${cfg.authUrl}${path}`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json().catch(() => ({}));
+  return { res, body };
+}
+
+async function sendCode(email) {
+  const { res, body } = await authPost("/email-otp/send-verification-otp", { email, type: "email-verification" });
+  if (!res.ok) throw new Error(body.message || `No se pudo enviar el código (${res.status}).`);
+}
+
+async function verifyCode(code) {
+  const { res, body } = await authPost("/email-otp/verify-email", { email: pending.email, otp: code });
+  if (!res.ok) {
+    const c = body.code || "";
+    if (c.includes("INVALID_OTP") || c.includes("OTP_EXPIRED") || c.includes("TOO_MANY")) throw new Error(c.includes("EXPIRED") ? "El código venció. Pide uno nuevo." : c.includes("TOO_MANY") ? "Demasiados intentos. Pide un código nuevo." : "El código no es correcto.");
+    throw new Error(body.message || `No se pudo verificar (${res.status}).`);
+  }
+  const token = body.token || res.headers.get("set-auth-token") || "";
+  if (token) keepSession(token, pending.email);
+  else await signIn(pending.email, pending.password);
+  pending = null;
+}
+
+function askCode(e) {
+  pending = { email: e.email, password: e.password };
+  $("verify-email").textContent = e.email;
+  $("verify-error").textContent = "";
+  $("verify-info").textContent = "";
+  $("code").value = "";
+  show("verify");
+  if (!e.sent) sendCode(e.email).then(() => ($("verify-info").textContent = "Te enviamos un código nuevo.")).catch((err) => ($("verify-error").textContent = err.message));
+  $("code").focus();
 }
 
 function authError(status, body, signUp) {
@@ -162,7 +219,7 @@ function el(tag, attrs = {}, ...children) {
 }
 
 function show(id) {
-  for (const s of ["login", "setup", "workspace"]) $(s).hidden = s !== id;
+  for (const s of ["login", "verify", "setup", "workspace"]) $(s).hidden = s !== id;
   const inside = id === "workspace";
   $("logout").hidden = !inside;
   $("refresh").hidden = !inside;
@@ -310,8 +367,38 @@ $("login-form").addEventListener("submit", async (ev) => {
     setMode(false);
     await start();
   } catch (e) {
+    if (e instanceof NeedsCode) return askCode(e);
     $("login-error").textContent = e.message === "SESSION" ? "El navegador bloqueó la sesión. Permite cookies de terceros para este sitio o usa otro navegador." : e.message;
   }
+});
+
+$("verify-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("verify-error").textContent = "";
+  try {
+    await verifyCode($("code").value.trim());
+    setMode(false);
+    await start();
+  } catch (e) {
+    $("verify-error").textContent = e.message === "SESSION" ? "El navegador bloqueó la sesión. Permite cookies de terceros para este sitio o usa otro navegador." : e.message;
+  }
+});
+
+$("resend").addEventListener("click", async (ev) => {
+  ev.preventDefault();
+  $("verify-error").textContent = "";
+  try {
+    await sendCode(pending.email);
+    $("verify-info").textContent = "Te enviamos un código nuevo.";
+  } catch (e) {
+    $("verify-error").textContent = e.message;
+  }
+});
+
+$("verify-back").addEventListener("click", (ev) => {
+  ev.preventDefault();
+  pending = null;
+  show("login");
 });
 
 $("mode-toggle").addEventListener("click", (ev) => {

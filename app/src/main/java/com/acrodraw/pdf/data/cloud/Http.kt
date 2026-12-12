@@ -14,7 +14,11 @@ class HttpResponse(val code: Int, val headers: Map<String, List<String>>, val bo
 }
 
 /** Error de red o del servidor con un mensaje para mostrar. */
-class CloudException(message: String, val code: Int = 0) : IOException(message)
+open class CloudException(message: String, val code: Int = 0) : IOException(message)
+
+/** Neon Auth pide confirmar el correo con el código que envía por email antes de dejar entrar. */
+class EmailNotVerifiedException(val email: String, val codeSent: Boolean) :
+    CloudException("Confirma tu correo con el código que te enviamos.", 403)
 
 /** Cliente HTTP sin dependencias extra (HttpURLConnection). Llamar solo fuera del hilo principal. */
 object Http {

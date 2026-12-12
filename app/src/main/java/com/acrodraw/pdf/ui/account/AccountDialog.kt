@@ -38,6 +38,8 @@ fun AccountDialog(onDismiss: () -> Unit, viewModel: AccountViewModel = hiltViewM
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val apiUrl by viewModel.apiUrl.collectAsStateWithLifecycle()
+    val verifying by viewModel.verifying.collectAsStateWithLifecycle()
+    val info by viewModel.info.collectAsStateWithLifecycle()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -45,7 +47,14 @@ fun AccountDialog(onDismiss: () -> Unit, viewModel: AccountViewModel = hiltViewM
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 val current = account
-                if (current == null) {
+                val pendingEmail = verifying
+                if (current == null && pendingEmail != null) {
+                    VerifyForm(
+                        email = pendingEmail, busy = busy, error = error, info = info,
+                        onVerify = viewModel::verify, onResend = viewModel::resendCode,
+                        onBack = viewModel::cancelVerification, onEdit = viewModel::clearError,
+                    )
+                } else if (current == null) {
                     SignInForm(busy = busy, error = error, onSignIn = viewModel::signIn, onSignUp = viewModel::signUp, onEdit = viewModel::clearError)
                 } else {
                     Text("Conectado como ${current.email}", style = MaterialTheme.typography.bodyLarge)
@@ -119,6 +128,37 @@ private fun SignInForm(
     ) { Text(if (creating) "Crear cuenta" else "Iniciar sesión") }
     TextButton(onClick = { creating = !creating; onEdit() }, modifier = Modifier.fillMaxWidth()) {
         Text(if (creating) "Ya tengo cuenta" else "Crear una cuenta nueva")
+    }
+}
+
+@Composable
+private fun VerifyForm(
+    email: String,
+    busy: Boolean,
+    error: String?,
+    info: String?,
+    onVerify: (String) -> Unit,
+    onResend: () -> Unit,
+    onBack: () -> Unit,
+    onEdit: () -> Unit,
+) {
+    var code by rememberSaveable { mutableStateOf("") }
+    Text("Confirma tu correo", style = MaterialTheme.typography.titleMedium)
+    Text("Escribe el código que llegó a $email. Revisa también la carpeta de spam.", style = MaterialTheme.typography.bodyMedium)
+    OutlinedTextField(
+        code, { code = it.trim(); onEdit() },
+        label = { Text("Código") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+    )
+    info?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    Button(onClick = { onVerify(code) }, enabled = code.length >= 4 && !busy, modifier = Modifier.fillMaxWidth()) {
+        Text("Verificar y entrar")
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = onResend, enabled = !busy) { Text("Reenviar código") }
+        TextButton(onClick = onBack) { Text("Volver") }
     }
 }
 

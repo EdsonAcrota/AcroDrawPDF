@@ -49,12 +49,54 @@ class AuthRepository @Inject constructor(@ApplicationContext context: Context) {
     )
 
     private suspend fun authenticate(path: String, body: JSONObject) = withContext(Dispatchers.IO) {
+        val email = body.optString("email")
         val res = Http.request("POST", CloudConfig.AUTH_URL + path, body.toString(), mapOf("Origin" to CloudConfig.NATIVE_ORIGIN))
+        if (!res.ok && isNotVerified(res)) throw EmailNotVerifiedException(email, codeSent = false)
         if (!res.ok) throw CloudException(authError(res), res.code)
-        val cookie = sessionCookie(res) ?: res.json().optString("token").takeIf { it.isNotBlank() }?.let { "$COOKIE_NAME=$it" }
-            ?: throw CloudException("La nube no devolvió una sesión. Intenta otra vez.")
-        val user = res.json().optJSONObject("user")
-        val account = CloudAccount(user?.optString("email").orEmpty().ifBlank { body.optString("email") }, user?.optString("name").orEmpty())
+        val cookie = cookieOf(res)
+        val user = runCatching { res.json().optJSONObject("user") }.getOrNull()
+        if (path.startsWith("/sign-up") && (cookie == null || user?.optBoolean("emailVerified", true) == false)) {
+            throw EmailNotVerifiedException(email, codeSent = true)
+        }
+        saveSession(cookie ?: throw CloudException("La nube no devolvió una sesión. Intenta otra vez."), user, email)
+    }
+
+    /** Pide otro código de verificación al correo. */
+    suspend fun sendVerificationCode(email: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("email", email.trim()).put("type", "email-verification")
+        val res = Http.request("POST", CloudConfig.AUTH_URL + "/email-otp/send-verification-otp", body.toString(), mapOf("Origin" to CloudConfig.NATIVE_ORIGIN))
+        if (!res.ok) throw CloudException(authError(res), res.code)
+    }
+
+    /** Confirma el correo con el código. Devuelve true si además quedó la sesión iniciada. */
+    suspend fun verifyEmail(email: String, code: String): Boolean = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("email", email.trim()).put("otp", code.trim())
+        val res = Http.request("POST", CloudConfig.AUTH_URL + "/email-otp/verify-email", body.toString(), mapOf("Origin" to CloudConfig.NATIVE_ORIGIN))
+        if (!res.ok) {
+            val msg = runCatching { res.json().optString("code") + " " + res.json().optString("message") }.getOrNull().orEmpty()
+            throw CloudException(
+                when {
+                    msg.contains("EXPIRED", true) -> "El código venció. Pide uno nuevo."
+                    msg.contains("TOO_MANY", true) -> "Demasiados intentos. Pide un código nuevo."
+                    msg.contains("OTP", true) || res.code == 400 -> "El código no es correcto."
+                    else -> authError(res)
+                },
+                res.code,
+            )
+        }
+        val cookie = cookieOf(res) ?: return@withContext false
+        saveSession(cookie, runCatching { res.json().optJSONObject("user") }.getOrNull(), email.trim())
+        true
+    }
+
+    private fun cookieOf(res: HttpResponse): String? =
+        sessionCookie(res) ?: runCatching { res.json().optString("token") }.getOrNull()?.takeIf { it.isNotBlank() && it != "null" }?.let { "$COOKIE_NAME=$it" }
+
+    private fun isNotVerified(res: HttpResponse): Boolean =
+        runCatching { res.json().optString("code") }.getOrNull().orEmpty().contains("EMAIL_NOT_VERIFIED", true)
+
+    private suspend fun saveSession(cookie: String, user: JSONObject?, email: String) {
+        val account = CloudAccount(user?.optString("email").orEmpty().ifBlank { email }, user?.optString("name").orEmpty())
         prefs.edit()
             .putString(KEY_COOKIE, cookie)
             .putString(KEY_EMAIL, account.email)

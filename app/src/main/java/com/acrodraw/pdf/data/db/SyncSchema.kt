@@ -86,10 +86,15 @@ object SyncSchema {
         add("CREATE TABLE IF NOT EXISTS file_sync (rel TEXT PRIMARY KEY, size INTEGER NOT NULL, uploadedAt INTEGER NOT NULL)")
         // Si la app se cerró a mitad de una sincronización, la marca no debe quedar encendida.
         add("UPDATE sync_ctl SET applying = 0")
+        // Android compila SQLite con triggers recursivos activados: el UPDATE del propio trigger lo
+        // volvería a disparar sin fin. Solo se sella si el cambio no trae ya su sello (updatedAt
+        // nuevo y dirty = 1), y el sello siempre avanza al menos 1 ms para que la condición corte.
         TABLES.forEach { t ->
+            add("DROP TRIGGER IF EXISTS stamp_$t")
             add(
-                "CREATE TRIGGER IF NOT EXISTS stamp_$t AFTER UPDATE ON `$t` FOR EACH ROW WHEN $NOT_APPLYING " +
-                    "BEGIN UPDATE `$t` SET updatedAt = $NOW_MS, dirty = 1 WHERE rowid = NEW.rowid; END",
+                "CREATE TRIGGER stamp_$t AFTER UPDATE ON `$t` FOR EACH ROW " +
+                    "WHEN $NOT_APPLYING AND (NEW.updatedAt = OLD.updatedAt OR NEW.dirty = 0) " +
+                    "BEGIN UPDATE `$t` SET updatedAt = MAX($NOW_MS, NEW.updatedAt + 1), dirty = 1 WHERE rowid = NEW.rowid; END",
             )
         }
         CASCADES.forEach { (parent, children) ->

@@ -28,6 +28,8 @@ class SoftDeleteTriggersTest {
     fun setUp() {
         db = DriverManager.getConnection("jdbc:sqlite::memory:")
         exec("PRAGMA foreign_keys = ON")
+        // Como en Android: SQLite del sistema trae los triggers recursivos activados.
+        exec("PRAGMA recursive_triggers = ON")
         SyncSchema.TABLES.forEach { t ->
             val m = Regex("\"tableName\":\\s*\"$t\",\\s*\"createSql\":\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").find(schema)!!
             exec(m.groupValues[1].replace("\${TABLE_NAME}", t).replace("\\\"", "\""))
@@ -63,6 +65,17 @@ class SoftDeleteTriggersTest {
         assertEquals(1L, long("SELECT dirty FROM pins WHERE id = 'pin'"))
         assertTrue(long("SELECT updatedAt FROM pins WHERE id = 'pin'")!! > 1_600_000_000_000L)
         assertEquals(0L, long("SELECT dirty FROM documents WHERE id = 'd'"))
+    }
+
+    @Test
+    fun updatesDoNotRecurseWithRecursiveTriggersOn() {
+        exec("UPDATE projects SET updatedAt = 7 WHERE id = 'p'") // «tocar» el proyecto
+        assertEquals(1L, long("SELECT dirty FROM projects WHERE id = 'p'"))
+        exec("UPDATE projects SET deletedAt = 9 WHERE id = 'p'") // borrar en cascada
+        assertEquals(9L, long("SELECT deletedAt FROM attachments WHERE id = 'at'"))
+        exec("UPDATE projects SET name = 'Q' WHERE id = 'p'")
+        exec("UPDATE pins SET title = 'x' WHERE id = 'pin'")
+        assertEquals(1L, long("SELECT dirty FROM pins WHERE id = 'pin'"))
     }
 
     @Test

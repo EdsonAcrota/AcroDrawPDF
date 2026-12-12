@@ -37,3 +37,16 @@ code{background:#e8edf3;padding:0 .3em;border-radius:4px}
 .photos img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;cursor:zoom-in;background:#eef1f5}
 .event{border-top:1px solid #eef1f5;padding:.5em 0;font-size:.9rem}
 @media (max-width:900px){#workspace{grid-template-columns:1fr;height:auto}.side{border-right:0}.ficha{width:auto;border-left:0;border-top:1px solid #dde3ea}}
+.ficha{width:400px}
+.edit{display:grid;gap:8px;margin:.6em 0}
+.edit label{display:grid;gap:3px;margin:0;font-size:.85rem;color:#5a6578}
+.edit label.inline{display:flex;align-items:center;gap:6px}
+.edit input,.edit select,.edit textarea{font:inherit;font-size:.95rem;color:#1d2430;padding:.45em .55em;border:1px solid #c9d3e0;border-radius:8px;background:#fff;width:100%;box-sizing:border-box}
+.edit input[type=checkbox]{width:auto}
+.edit textarea{resize:vertical}
+.edit .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.edit button[type=submit]{justify-self:start}
+.add-event{border-top:1px solid #dde3ea;padding-top:.6em}
+.add-event h4{margin:.2em 0}
+.event .att{display:block;font-size:.85rem;margin-top:2px}
+.e-FIX{background:#f0f8f1}.e-ANSWER{background:#f2f5fc}

@@ -205,6 +205,70 @@ async function fileUrl(path) {
   return blobCache.get(key);
 }
 
+// ------------------------------------------------------------------ escritura
+
+const uuid = () =>
+  crypto.randomUUID?.() ??
+  "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16));
+
+/** Fila lista para subir: sello de tiempo nuevo (siempre mayor al anterior) y sin la marca local. */
+function rowFor(tbl, data) {
+  const d = { ...data, updatedAt: Math.max(Date.now(), (data.updatedAt || 0) + 1) };
+  delete d.dirty;
+  if (d.deletedAt === undefined) d.deletedAt = null;
+  return { tbl, id: d.id, data: d, updatedAt: d.updatedAt, deletedAt: d.deletedAt };
+}
+
+function setLocal(r) {
+  (db[r.tbl] ??= new Map());
+  if (r.deletedAt == null) db[r.tbl].set(r.id, r.data);
+  else db[r.tbl].delete(r.id);
+}
+
+/** Sube los cambios con la misma sincronización que usa el celular. Devuelve cuántos rechazó el servidor. */
+async function pushRows(list) {
+  const res = await api("/sync/push", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rows: list }) });
+  const out = await res.json();
+  list.forEach(setLocal);
+  // El servidor tenía una versión más nueva (por ejemplo, del celular): esa gana.
+  (out.rejected || []).forEach(setLocal);
+  return (out.rejected || []).length;
+}
+
+/** El proyecto sube en la lista de la app cuando algo suyo cambia. */
+function touchProject(projectId) {
+  const p = db.projects?.get(projectId);
+  return p ? [rowFor("projects", p)] : [];
+}
+
+const EXT_TYPES = { pdf: "application/pdf", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", heic: "image/heic" };
+
+async function uploadFile(file, folder) {
+  const id = uuid();
+  const ext = (file.name.split(".").pop() || "bin").toLowerCase().replace(/[^a-z0-9]/g, "") || "bin";
+  const path = `/files/${folder}/${id}.${ext}`;
+  const type = file.type || EXT_TYPES[ext] || "application/octet-stream";
+  await api(`/files/raw?key=${encodeURIComponent(storageKey(path))}`, { method: "PUT", headers: { "Content-Type": type }, body: file });
+  let width = 0, height = 0;
+  if (type.startsWith("image/")) {
+    try {
+      const bmp = await createImageBitmap(file);
+      [width, height] = [bmp.width, bmp.height];
+      bmp.close();
+    } catch {}
+  }
+  blobCache.set(storageKey(path), Promise.resolve(URL.createObjectURL(file)));
+  return { id, path, type, width, height, isPhoto: type.startsWith("image/") };
+}
+
+const EVENT_LABEL = { STATUS: "Cambio de estado", ASSIGNED: "Asignada", FIX: "Subsanación", ANSWER: "Respuesta", COMMENT: "Comentario" };
+
+function eventText(e) {
+  if (e.type === "STATUS") return `Estado: ${STATUS[e.status] || e.status || ""}`;
+  if (e.type === "ASSIGNED") return `Asignada a ${e.text}`;
+  return [e.text, e.status ? `→ ${STATUS[e.status] || e.status}` : ""].filter(Boolean).join(" ");
+}
+
 // ------------------------------------------------------------------ vistas
 
 function el(tag, attrs = {}, ...children) {
@@ -292,7 +356,7 @@ async function openDocument(d) {
     pages.append(box);
     await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
     for (const p of rows("pins").filter((p) => p.documentId === d.id && p.pageIndex === i && filter.has(p.status))) {
-      const pin = el("div", { class: `pin s-${p.status}`, title: p.title || code(p), onclick: () => openPin(p) }, code(p).replace(/^(OBS|RFI)-0*/, (m, t) => (t === "RFI" ? "R" : "")));
+      const pin = el("div", { class: `pin s-${p.status}`, "data-id": p.id, title: p.title || code(p), onclick: () => openPin(p) }, code(p).replace(/^(OBS|RFI)-0*/, (m, t) => (t === "RFI" ? "R" : "")));
       pin.style.left = `${p.x * 100}%`;
       pin.style.top = `${p.y * 100}%`;
       box.append(pin);
@@ -302,35 +366,147 @@ async function openDocument(d) {
 }
 
 async function openPin(p) {
+  p = db.pins?.get(p.id) || p;
   const f = $("ficha");
   f.hidden = false;
-  const people = new Map(rows("people").map((x) => [x.id, x.name]));
+  const doc = db.documents?.get(p.documentId);
+  const projectId = doc?.projectId ?? current?.projectId;
+  const people = rows("people").filter((x) => x.projectId === projectId).sort((a, b) => a.name.localeCompare(b.name));
   const photos = rows("photos").filter((x) => x.pinId === p.id).sort((a, b) => a.sortOrder - b.sortOrder || a.takenAt - b.takenAt);
   const events = rows("pin_events").filter((x) => x.pinId === p.id).sort((a, b) => a.createdAt - b.createdAt);
   const atts = rows("attachments").filter((x) => x.pinId === p.id);
-  const fields = rows("custom_fields").filter((x) => x.projectId === current?.projectId);
+  const fields = rows("custom_fields").filter((x) => x.projectId === projectId);
   const values = new Map(rows("custom_field_values").filter((x) => x.pinId === p.id).map((x) => [x.fieldId, x.value]));
   const date = (t) => (t ? new Date(t).toLocaleString() : "");
+  const dayInput = (t) => (t ? new Date(t).toISOString().slice(0, 10) : "");
+  const options = (map, selected) => Object.entries(map).map(([k, label]) => el("option", { value: k, selected: k === selected ? "" : null }, label));
+
+  // ---- datos de la observación (editables)
+  const fTitle = el("input", { value: p.title || "", placeholder: "Título" });
+  const fNote = el("textarea", { rows: 3, placeholder: "Descripción" });
+  fNote.value = p.note || "";
+  const fStatus = el("select", {}, options(STATUS, p.status));
+  const fPriority = el("select", {}, options(PRIORITY, p.priority));
+  const fAssignee = el("input", { value: p.assignee || "", list: "people-list", placeholder: "Nombre" });
+  const fDue = el("input", { type: "date", value: dayInput(p.dueDate) });
+  const fAnswer = el("textarea", { rows: 3, placeholder: "Respuesta" });
+  fAnswer.value = p.answer || "";
+  const fAnsweredBy = el("input", { value: p.answeredBy || "", list: "people-list", placeholder: "Quién responde" });
+  const saveMsg = el("p", { class: "small muted", role: "status" });
+
+  async function save(ev) {
+    ev.preventDefault();
+    const after = {
+      ...p,
+      title: fTitle.value.trim(),
+      note: fNote.value.trim(),
+      status: fStatus.value,
+      priority: fPriority.value,
+      assignee: fAssignee.value.trim(),
+      dueDate: fDue.value ? new Date(`${fDue.value}T12:00:00`).getTime() : null,
+    };
+    if (p.isRfi) {
+      after.answer = fAnswer.value.trim() || null;
+      after.answeredBy = fAnsweredBy.value.trim() || null;
+      if (after.answer && after.answer !== (p.answer || "")) after.answeredAt = Date.now();
+    }
+    const now = Date.now();
+    const event = (type, text, author, status) => rowFor("pin_events", { id: uuid(), pinId: p.id, type, text, author, status, createdAt: now });
+    const out = [rowFor("pins", after)];
+    if (after.status !== p.status) out.push(event("STATUS", "", "", after.status));
+    if (after.assignee && after.assignee !== (p.assignee || "").trim()) out.push(event("ASSIGNED", after.assignee, "", null));
+    if (p.isRfi && after.answer && (after.answer !== (p.answer || "").trim() || after.answeredBy !== (p.answeredBy || null))) {
+      out.push(event("ANSWER", after.answer, after.answeredBy || "", null));
+    }
+    out.push(...touchProject(projectId));
+    saveMsg.textContent = "Guardando…";
+    try {
+      const rejected = await pushRows(out);
+      afterSave(p, rejected ? "Había una versión más nueva en el celular; se muestra esa." : "Guardado. Llegará al celular en la próxima sincronización.");
+    } catch (e) {
+      saveMsg.textContent = e.message === "SESSION" ? "La sesión venció. Vuelve a entrar." : `No se pudo guardar: ${e.message}`;
+    }
+  }
+
+  // ---- agregar al historial (subsanación o comentario, con fotos y archivos)
+  const hType = el("select", {}, el("option", { value: "FIX" }, "Subsanación"), el("option", { value: "COMMENT" }, "Comentario"));
+  const hText = el("textarea", { rows: 2, placeholder: "¿Qué se hizo?", required: "" });
+  const hAuthor = el("input", { value: p.assignee || localStorage.getItem("acrodraw.author") || "", list: "people-list", placeholder: "Quién" });
+  const hClose = el("input", { type: "checkbox", checked: p.status === "RESOLVED" ? null : "" });
+  const hCloseRow = el("label", { class: "inline" }, hClose, " Marcar como resuelta");
+  const hFiles = el("input", { type: "file", multiple: "", accept: "image/*,application/pdf,.doc,.docx,.xls,.xlsx,.dwg" });
+  const hMsg = el("p", { class: "small muted", role: "status" });
+  hType.addEventListener("change", () => {
+    hCloseRow.hidden = hType.value !== "FIX" || p.status === "RESOLVED";
+    hText.placeholder = hType.value === "FIX" ? "¿Qué se hizo?" : "Comentario";
+  });
+  hCloseRow.hidden = p.status === "RESOLVED";
+
+  async function addEvent(ev) {
+    ev.preventDefault();
+    const files = [...hFiles.files];
+    const newStatus = hType.value === "FIX" && hClose.checked && p.status !== "RESOLVED" ? "RESOLVED" : null;
+    const author = hAuthor.value.trim();
+    if (author) localStorage.setItem("acrodraw.author", author);
+    const eventRow = rowFor("pin_events", { id: uuid(), pinId: p.id, type: hType.value, text: hText.value.trim(), author, status: newStatus, createdAt: Date.now() });
+    const out = [eventRow];
+    hMsg.textContent = files.length ? `Subiendo ${files.length} archivo(s)…` : "Guardando…";
+    try {
+      for (const file of files) {
+        if (file.size > 25 * 1024 * 1024) throw new Error(`${file.name} pesa más de 25 MB`);
+        const up = await uploadFile(file, "attachments");
+        out.push(rowFor("attachments", {
+          id: up.id, eventId: eventRow.id, pinId: p.id, isPhoto: up.isPhoto ? 1 : 0, name: file.name, mime: up.type,
+          filePath: up.path, thumbnailPath: up.isPhoto ? up.path : null, width: up.width, height: up.height, sizeBytes: file.size, createdAt: Date.now(),
+        }));
+      }
+      if (newStatus) out.push(rowFor("pins", { ...p, status: newStatus }));
+      out.push(...touchProject(projectId));
+      await pushRows(out);
+      afterSave(p, "Agregado al historial.");
+    } catch (e) {
+      hMsg.textContent = e.message === "SESSION" ? "La sesión venció. Vuelve a entrar." : `No se pudo guardar: ${e.message}`;
+    }
+  }
 
   const grid = el("div", { class: "photos" });
+  const attsOf = (eventId) => atts.filter((a) => a.eventId === eventId);
+  const attLink = (a) => el("a", { href: "#", class: "att", onclick: async (ev) => { ev.preventDefault(); window.open(await fileUrl(a.filePath), "_blank"); } }, (a.isPhoto ? "🖼 " : "📎 ") + a.name);
   f.replaceChildren(...[
+    el("datalist", { id: "people-list" }, people.map((x) => el("option", { value: x.name }))),
     el("button", { class: "ghost close", onclick: () => (f.hidden = true) }, "Cerrar"),
-    el("p", {}, el("span", { class: `badge s-${p.status}` }, STATUS[p.status] || p.status), " ", code(p)),
-    el("h3", {}, p.title || "(sin título)"),
-    p.note ? el("p", {}, p.note) : null,
-    p.isRfi && p.answer ? el("p", {}, el("strong", {}, "Respuesta: "), p.answer, p.answeredBy ? ` — ${p.answeredBy}` : "") : null,
-    el("p", { class: "muted small" }, [
-      p.assignee ? `Responsable: ${people.get(p.assignee) || p.assignee}. ` : "",
-      `Prioridad: ${PRIORITY[p.priority] || p.priority}. Creada ${date(p.createdAt)}.`,
-    ].join("")),
+    el("p", {}, el("span", { class: `badge s-${p.status}` }, STATUS[p.status] || p.status), " ", code(p), p.isRfi ? " · Consulta (RFI)" : ""),
+    el("form", { class: "edit", onsubmit: save },
+      el("label", {}, "Título", fTitle),
+      el("label", {}, "Descripción", fNote),
+      el("div", { class: "row2" }, el("label", {}, "Estado", fStatus), el("label", {}, "Prioridad", fPriority)),
+      el("div", { class: "row2" }, el("label", {}, "Responsable", fAssignee), el("label", {}, "Fecha límite", fDue)),
+      p.isRfi ? el("label", {}, "Respuesta", fAnswer) : null,
+      p.isRfi ? el("label", {}, "Respondido por", fAnsweredBy) : null,
+      el("button", { type: "submit" }, "Guardar cambios"),
+      saveMsg,
+    ),
+    el("p", { class: "muted small" }, `Creada ${date(p.createdAt)} · modificada ${date(p.updatedAt)}`),
     ...fields.filter((x) => values.has(x.id)).map((x) => el("p", { class: "small" }, el("strong", {}, `${x.name}: `), values.get(x.id))),
     photos.length ? grid : null,
-    events.length ? el("h4", {}, "Historial") : null,
+    el("h4", {}, "Historial"),
+    events.length ? null : el("p", { class: "muted small" }, "Sin movimientos todavía."),
     ...events.map((e) =>
-      el("div", { class: "event" }, el("strong", {}, e.author || e.type), " · ", el("span", { class: "muted" }, date(e.createdAt)), el("div", {}, e.text || (e.status ? STATUS[e.status] : ""))),
+      el("div", { class: `event e-${e.type}` },
+        el("strong", {}, EVENT_LABEL[e.type] || e.type), e.author ? ` · ${e.author}` : "", " · ", el("span", { class: "muted" }, date(e.createdAt)),
+        el("div", {}, eventText(e)),
+        ...attsOf(e.id).map(attLink),
+      ),
     ),
-    atts.length ? el("h4", {}, "Adjuntos") : null,
-    ...atts.map((a) => el("p", {}, el("a", { href: "#", onclick: async (ev) => { ev.preventDefault(); window.open(await fileUrl(a.filePath), "_blank"); } }, a.name))),
+    el("form", { class: "edit add-event", onsubmit: addEvent },
+      el("h4", {}, "Agregar al historial"),
+      el("div", { class: "row2" }, el("label", {}, "Tipo", hType), el("label", {}, "Quién", hAuthor)),
+      el("label", {}, "Detalle", hText),
+      el("label", {}, "Fotos y archivos", hFiles),
+      hCloseRow,
+      el("button", { type: "submit" }, "Agregar"),
+      hMsg,
+    ),
   ].filter((x) => x != null));
   for (const ph of photos) {
     const img = el("img", { alt: ph.caption || "Foto", title: ph.caption || "" });
@@ -338,6 +514,23 @@ async function openPin(p) {
     grid.append(img);
     fileUrl(ph.thumbnailPath || ph.filePath).then((u) => (img.src = u)).catch(() => (img.alt = "Foto aún no subida"));
   }
+}
+
+/** Tras guardar: refresca la ficha, el plano y los contadores. */
+async function afterSave(p, message) {
+  const doc = db.documents?.get(p.documentId);
+  renderProjects();
+  const fresh = db.pins.get(p.id) || p;
+  if (doc) document.querySelectorAll(".doc").forEach((b) => b.classList.toggle("active", b.dataset.id === doc.id));
+  const marker = document.querySelector(`.pin[data-id="${p.id}"]`);
+  if (marker) {
+    marker.className = `pin s-${fresh.status}`;
+    marker.title = fresh.title || code(fresh);
+    marker.hidden = !filter.has(fresh.status);
+  }
+  await openPin(db.pins.get(p.id) || p);
+  const msg = $("ficha").querySelector("form.edit p[role=status]");
+  if (msg) msg.textContent = message;
 }
 
 // ------------------------------------------------------------------ arranque

@@ -7,7 +7,12 @@ export interface FileSigner {
   download(key: string): Promise<string>;
   /** Lee el archivo para entregarlo a la web (el navegador no puede leer el bucket directo por CORS). */
   read(key: string): Promise<{ body: ReadableStream | null; contentType: string; size?: number } | null>;
+  /** Guarda un archivo que sube la web (por el mismo motivo de CORS). */
+  write(key: string, body: Uint8Array, contentType: string): Promise<void>;
 }
+
+/** Tamaño máximo de un archivo subido desde la web. */
+export const MAX_WEB_UPLOAD = 25 * 1024 * 1024;
 
 export const URL_TTL_SECONDS = 15 * 60;
 
@@ -33,6 +38,9 @@ export function s3Signer(env: NodeJS.ProcessEnv = process.env): FileSigner {
     upload: (key, contentType) =>
       getSignedUrl(client, new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType }), { expiresIn: URL_TTL_SECONDS }),
     download: (key) => getSignedUrl(client, new GetObjectCommand({ Bucket: bucket, Key: key }), { expiresIn: URL_TTL_SECONDS }),
+    write: async (key, body, contentType) => {
+      await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }));
+    },
     read: async (key) => {
       try {
         const out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));

@@ -1,2 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<full-backup-content />
+<full-backup-content>
+    <!-- La sesión de la nube no se respalda: al restaurar se vuelve a iniciar sesión. -->
+    <exclude domain="sharedpref" path="cloud_session.xml" />
+    <exclude domain="sharedpref" path="cloud_sync.xml" />
+</full-backup-content>

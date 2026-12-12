@@ -11,6 +11,10 @@ import com.acrodraw.pdf.data.db.DEFAULT_SPECIALTIES
 import com.acrodraw.pdf.data.db.SpecialtyDao
 import com.acrodraw.pdf.data.db.SpecialtyEntity
 import com.acrodraw.pdf.data.repo.TrashRepository
+import com.acrodraw.pdf.data.cloud.AuthRepository
+import com.acrodraw.pdf.data.cloud.SyncWorker
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,10 +38,20 @@ class HomeViewModel @Inject constructor(
     documentDao: DocumentDao,
     pinDao: PinDao,
     trash: TrashRepository,
+    auth: AuthRepository,
+    @ApplicationContext context: Context,
 ) : ViewModel() {
+    /** Cuenta de la nube conectada en este teléfono (null si no hay). */
+    val account = auth.account
+
     init {
         // Lo borrado hace más de 30 días se elimina de verdad (filas y archivos).
         viewModelScope.launch { runCatching { trash.purgeOld() } }
+        // Con cuenta conectada: sincroniza al abrir y luego cada 15 minutos.
+        if (auth.account.value != null) {
+            SyncWorker.schedule(context)
+            SyncWorker.runSoon(context)
+        }
     }
 
     /** null mientras carga; lista vacía si no hay proyectos. */

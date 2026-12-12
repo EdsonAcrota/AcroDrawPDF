@@ -332,6 +332,8 @@ async function openDocument(d) {
   tool = null;
   draft = null;
   overlays.clear();
+  pageRenders.clear();
+  zoom = 1;
   document.querySelectorAll(".doc").forEach((b) => b.classList.toggle("active", b.dataset.id === d.id));
   $("ficha").hidden = true;
   const head = $("viewer-head");
@@ -354,7 +356,10 @@ async function openDocument(d) {
   }
   if (current !== d) return;
   pages.replaceChildren();
-  const width = Math.min(pages.clientWidth - 8, 1400);
+  const width = baseWidth();
+  pages.style.width = `${width}px`;
+  $("stage").scrollTo(0, 0);
+  applyZoom();
   for (let i = 0; i < (d.pageCount || 1); i++) {
     const page = await pdf.getPage((d.firstPage || 0) + i + 1);
     const base = page.getViewport({ scale: 1 });
@@ -374,6 +379,7 @@ async function openDocument(d) {
     svg.addEventListener("dblclick", (ev) => { ev.preventDefault(); if (tool === "POLYLINE" || tool === "AREA") { draft?.points.pop(); finishDraft(); } });
     box.append(svg);
     overlays.set(i, { svg, cw, ch, w: base.width, h: base.height });
+    pageRenders.set(i, { page, base, canvas, cw, q: 1, job: 0 });
     drawOverlay(i);
     await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
     for (const p of rows("pins").filter((p) => p.documentId === d.id && p.pageIndex === i && filter.has(p.status))) {
@@ -382,6 +388,7 @@ async function openDocument(d) {
       pin.style.top = `${p.y * 100}%`;
       box.append(pin);
     }
+    applyZoom();
     if (current !== d) return;
   }
   renderBar();
@@ -555,6 +562,146 @@ async function afterSave(p, message) {
   if (msg) msg.textContent = message;
 }
 
+// ------------------------------------------------------------------ zoom y desplazamiento
+
+const ZMIN = 0.25;
+const ZMAX = 10;
+let zoom = 1;
+const pageRenders = new Map(); // pageIndex → { page, base, canvas, cw, q, job }
+const clampZoom = (z) => Math.min(ZMAX, Math.max(ZMIN, z));
+const baseWidth = () => Math.max(300, Math.min($("stage").clientWidth - 24, 1400));
+
+/** Aplica el zoom con una transformación (pines, mediciones y anotaciones van dentro, así que siguen alineados). */
+function applyZoom() {
+  const pages = $("pages");
+  pages.style.setProperty("--z", zoom);
+  pages.style.transform = `scale(${zoom})`;
+  const sizer = $("sizer");
+  sizer.style.width = `${pages.offsetWidth * zoom}px`;
+  sizer.style.height = `${pages.offsetHeight * zoom}px`;
+  const label = $("zoom-label");
+  if (label) label.textContent = `${Math.round(zoom * 100)}%`;
+}
+
+/** Cambia el zoom dejando quieto el punto (cx, cy) de la pantalla. */
+function zoomAt(next, cx, cy) {
+  next = clampZoom(next);
+  if (next === zoom) return;
+  const stage = $("stage"), sizer = $("sizer");
+  const r = stage.getBoundingClientRect();
+  const x = (cx ?? r.left + r.width / 2) - r.left;
+  const y = (cy ?? r.top + r.height / 2) - r.top;
+  const px = stage.scrollLeft + x - sizer.offsetLeft;
+  const py = stage.scrollTop + y - sizer.offsetTop;
+  const k = next / zoom;
+  zoom = next;
+  applyZoom();
+  stage.scrollLeft = sizer.offsetLeft + px * k - x;
+  stage.scrollTop = sizer.offsetTop + py * k - y;
+  sharpenSoon();
+}
+
+const zoomBy = (k) => zoomAt(zoom * k);
+
+function fitZoom() {
+  zoom = 1;
+  applyZoom();
+  $("stage").scrollTo(0, 0);
+  sharpenSoon();
+}
+
+let sharpenTimer = null;
+const sharpenSoon = () => {
+  clearTimeout(sharpenTimer);
+  sharpenTimer = setTimeout(sharpen, 220);
+};
+
+/** Vuelve a dibujar el plano con más resolución cuando se acerca, para que no se vea borroso. */
+async function sharpen() {
+  const dpr = window.devicePixelRatio || 1;
+  for (const [i, e] of pageRenders) {
+    const maxQ = Math.max(1, 7000 / (e.cw * dpr));
+    const q = Math.min(Math.max(1, zoom), 4, maxQ);
+    if (Math.abs(q - e.q) < 0.08) continue;
+    const job = ++e.job;
+    try {
+      const vp = e.page.getViewport({ scale: (e.cw / e.base.width) * dpr * q });
+      const fresh = document.createElement("canvas");
+      fresh.width = Math.floor(vp.width);
+      fresh.height = Math.floor(vp.height);
+      fresh.style.width = e.canvas.style.width;
+      await e.page.render({ canvasContext: fresh.getContext("2d"), viewport: vp }).promise;
+      if (job !== e.job || !e.canvas.isConnected) continue;
+      e.canvas.replaceWith(fresh);
+      e.canvas = fresh;
+      e.q = q;
+    } catch {}
+  }
+}
+
+(() => {
+  const stage = $("stage");
+  stage.addEventListener("wheel", (ev) => {
+    if (!current) return;
+    ev.preventDefault();
+    if (ev.shiftKey) return void (stage.scrollLeft += ev.deltaY || ev.deltaX);
+    zoomAt(zoom * Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.01 : 0.0016)), ev.clientX, ev.clientY);
+  }, { passive: false });
+
+  const pointers = new Map();
+  let pan = null;
+  let pinch = null;
+  let suppressClick = false;
+  const dist = () => { const [a, b] = [...pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  const mid = () => { const [a, b] = [...pointers.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+
+  stage.addEventListener("pointerdown", (ev) => {
+    if (!current || ev.target.closest(".pin") || ev.button > 0) return;
+    pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (pointers.size === 2) {
+      pan = null;
+      pinch = { d: dist(), z: zoom };
+    } else if (pointers.size === 1 && !(tool && ev.pointerType === "mouse")) {
+      pan = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, sl: stage.scrollLeft, st: stage.scrollTop, moved: false };
+    }
+  });
+  stage.addEventListener("pointermove", (ev) => {
+    if (!pointers.has(ev.pointerId)) return;
+    pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (pinch && pointers.size === 2) {
+      const m = mid();
+      zoomAt(pinch.z * (dist() / pinch.d), m.x, m.y);
+      suppressClick = true;
+    } else if (pan && ev.pointerId === pan.id) {
+      const dx = ev.clientX - pan.x, dy = ev.clientY - pan.y;
+      if (!pan.moved && Math.hypot(dx, dy) > 5) {
+        pan.moved = true;
+        stage.setPointerCapture(ev.pointerId);
+        stage.classList.add("panning");
+      }
+      if (pan.moved) {
+        stage.scrollLeft = pan.sl - dx;
+        stage.scrollTop = pan.st - dy;
+      }
+    }
+  });
+  const end = (ev) => {
+    if (!pointers.delete(ev.pointerId)) return;
+    if (pan?.moved) suppressClick = true;
+    if (pointers.size < 2) pinch = null;
+    if (pointers.size === 0) {
+      pan = null;
+      stage.classList.remove("panning");
+      setTimeout(() => (suppressClick = false), 0);
+    }
+  };
+  stage.addEventListener("pointerup", end);
+  stage.addEventListener("pointercancel", end);
+  // Un arrastre no debe contar como clic (ni poner puntos de medición).
+  stage.addEventListener("click", (ev) => { if (suppressClick) { ev.stopPropagation(); ev.preventDefault(); } }, true);
+  window.addEventListener("resize", () => { if (current && zoom === 1) { $("pages").style.width = `${baseWidth()}px`; applyZoom(); } });
+})();
+
 // ------------------------------------------------------------------ mediciones y anotaciones
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -723,7 +870,12 @@ function renderBar() {
   const pageCount = d_pageCount();
   const btn = (key, label) => el("button", { class: `chip ${tool === key ? "on" : ""}`, onclick: () => setTool(key) }, label);
   const parts = [
-    el("span", { class: "muted small" }, "Medir:"),
+    el("button", { class: "chip", title: "Alejar", onclick: () => zoomBy(1 / 1.25) }, "−"),
+    el("span", { id: "zoom-label", class: "small zoom-label" }, `${Math.round(zoom * 100)}%`),
+    el("button", { class: "chip", title: "Acercar", onclick: () => zoomBy(1.25) }, "+"),
+    el("button", { class: "chip", title: "Ajustar al ancho", onclick: () => fitZoom() }, "Ajustar"),
+    el("span", { class: "muted small hint" }, "Rueda: zoom · arrastra: mover"),
+    el("span", { class: "muted small" }, "· Medir:"),
     btn("SCALE2", "Escala con 2 puntos"),
     btn("RATIO", "Escala 1:N"),
     ...Object.entries(TOOLS).map(([k, label]) => btn(k, label)),

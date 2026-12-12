@@ -1,6 +1,7 @@
 // AcroDrawPDF web: consulta (solo lectura) de los mismos proyectos que la app del celular.
 // Login con Managed Better Auth de Neon; datos y archivos desde la API (cloud/).
 import * as pdfjs from "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs";
+import * as M from "./measure.js";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
 
@@ -216,7 +217,8 @@ function rowFor(tbl, data) {
   const d = { ...data, updatedAt: Math.max(Date.now(), (data.updatedAt || 0) + 1) };
   delete d.dirty;
   if (d.deletedAt === undefined) d.deletedAt = null;
-  return { tbl, id: d.id, data: d, updatedAt: d.updatedAt, deletedAt: d.deletedAt };
+  // Las escalas por página usan clave compuesta (documentId:pageIndex), como en la app.
+  return { tbl, id: d.id ?? `${d.documentId}:${d.pageIndex}`, data: d, updatedAt: d.updatedAt, deletedAt: d.deletedAt };
 }
 
 function setLocal(r) {
@@ -325,6 +327,9 @@ let current = null;
 
 async function openDocument(d) {
   current = d;
+  tool = null;
+  draft = null;
+  overlays.clear();
   document.querySelectorAll(".doc").forEach((b) => b.classList.toggle("active", b.dataset.id === d.id));
   $("ficha").hidden = true;
   const head = $("viewer-head");
@@ -335,6 +340,8 @@ async function openDocument(d) {
     ),
   );
   const pages = $("pages");
+  pages.classList.remove("tool-on");
+  renderBar();
   pages.replaceChildren(el("p", { class: "muted center" }, "Descargando plano…"));
   let pdf;
   try {
@@ -354,6 +361,18 @@ async function openDocument(d) {
     canvas.style.width = `${Math.floor(viewport.width / devicePixelRatio)}px`;
     const box = el("div", { class: "page" }, canvas);
     pages.append(box);
+    const cw = Math.floor(viewport.width / devicePixelRatio);
+    const ch = Math.floor(viewport.height / devicePixelRatio);
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "overlay");
+    svg.setAttribute("viewBox", `0 0 ${cw} ${ch}`);
+    svg.style.width = `${cw}px`;
+    svg.style.height = `${ch}px`;
+    svg.addEventListener("click", (ev) => onPageClick(i, ev));
+    svg.addEventListener("dblclick", (ev) => { ev.preventDefault(); if (tool === "POLYLINE" || tool === "AREA") { draft?.points.pop(); finishDraft(); } });
+    box.append(svg);
+    overlays.set(i, { svg, cw, ch, w: base.width, h: base.height });
+    drawOverlay(i);
     await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
     for (const p of rows("pins").filter((p) => p.documentId === d.id && p.pageIndex === i && filter.has(p.status))) {
       const pin = el("div", { class: `pin s-${p.status}`, "data-id": p.id, title: p.title || code(p), onclick: () => openPin(p) }, code(p).replace(/^(OBS|RFI)-0*/, (m, t) => (t === "RFI" ? "R" : "")));
@@ -363,6 +382,7 @@ async function openDocument(d) {
     }
     if (current !== d) return;
   }
+  renderBar();
 }
 
 async function openPin(p) {
@@ -531,6 +551,234 @@ async function afterSave(p, message) {
   await openPin(db.pins.get(p.id) || p);
   const msg = $("ficha").querySelector("form.edit p[role=status]");
   if (msg) msg.textContent = message;
+}
+
+// ------------------------------------------------------------------ mediciones y anotaciones
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const TOOLS = { DISTANCE: "Distancia", POLYLINE: "Polilínea", AREA: "Área" };
+const overlays = new Map(); // pageIndex → { svg, cw, ch, w, h } (w, h en puntos PDF)
+let tool = null; // null | SCALE2 | RATIO | DISTANCE | POLYLINE | AREA
+let draft = null; // { pageIndex, points }
+let barMsg = "";
+let listOpen = false;
+
+const scaleOf = (docId, i) => db.page_scales?.get(`${docId}:${i}`);
+const measurementsOf = (docId, i = null) => rows("measurements").filter((m) => m.documentId === docId && (i == null || m.pageIndex === i)).sort((a, b) => a.createdAt - b.createdAt);
+const scaleText = (sc) => (sc ? sc.ratioLabel || `1:${Math.round(M.ratioOf(sc.metersPerPoint))}` : "sin escala");
+
+function svgEl(name, attrs = {}, text) {
+  const e = document.createElementNS(SVG_NS, name);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+const argbToCss = (c) => `#${(Number(c) % 0x1000000).toString(16).padStart(6, "0")}`;
+
+function drawOverlay(i) {
+  const o = overlays.get(i);
+  if (!o || !current) return;
+  const { svg, cw, ch } = o;
+  svg.replaceChildren();
+  const px = (p) => `${(p.x * cw).toFixed(1)},${(p.y * ch).toFixed(1)}`;
+  const label = (x, y, text, cls = "m-label") => {
+    svg.append(svgEl("text", { x: x.toFixed(1), y: y.toFixed(1), class: cls, "text-anchor": "middle" }, text));
+  };
+  const dot = (p, cls = "m-dot") => svg.append(svgEl("circle", { cx: p.x * cw, cy: p.y * ch, r: 3.5, class: cls }));
+
+  // Anotaciones hechas en el celular (solo se ven).
+  for (const a of rows("annotations").filter((a) => a.documentId === current.id && a.pageIndex === i)) {
+    const pts = M.decode(a.points);
+    if (!pts.length) continue;
+    const color = argbToCss(a.colorArgb);
+    const sw = 2 * (a.weight || 1);
+    const [p, q] = pts;
+    if (a.type === "TEXT") svg.append(svgEl("text", { x: p.x * cw, y: p.y * ch, fill: color, class: "a-text" }, a.text));
+    else if (a.type === "PEN" || (pts.length > 2 && a.type !== "RECT" && a.type !== "CLOUD")) svg.append(svgEl("polyline", { points: pts.map(px).join(" "), fill: "none", stroke: color, "stroke-width": sw, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    else if (q && (a.type === "RECT" || a.type === "CLOUD")) {
+      svg.append(svgEl("rect", { x: Math.min(p.x, q.x) * cw, y: Math.min(p.y, q.y) * ch, width: Math.abs(q.x - p.x) * cw, height: Math.abs(q.y - p.y) * ch, fill: "none", stroke: color, "stroke-width": sw, "stroke-dasharray": a.type === "CLOUD" ? "7 4" : "none", rx: a.type === "CLOUD" ? 8 : 0 }));
+    } else if (q && a.type === "ARROW") {
+      const [x1, y1, x2, y2] = [p.x * cw, p.y * ch, q.x * cw, q.y * ch];
+      const ang = Math.atan2(y2 - y1, x2 - x1);
+      const head = [-0.45, 0.45].map((d) => `${(x2 - 12 * Math.cos(ang + d)).toFixed(1)},${(y2 - 12 * Math.sin(ang + d)).toFixed(1)}`);
+      svg.append(svgEl("line", { x1, y1, x2, y2, stroke: color, "stroke-width": sw, "stroke-linecap": "round" }));
+      svg.append(svgEl("polyline", { points: `${head[0]} ${x2.toFixed(1)},${y2.toFixed(1)} ${head[1]}`, fill: "none", stroke: color, "stroke-width": sw, "stroke-linecap": "round" }));
+    }
+  }
+
+  // Mediciones guardadas.
+  for (const m of measurementsOf(current.id, i)) {
+    const pts = M.decode(m.points);
+    if (pts.length < 2) continue;
+    const text = [m.label, M.formatValue(m.type, m.value)].filter(Boolean).join(" · ");
+    if (m.type === "AREA") svg.append(svgEl("polygon", { points: pts.map(px).join(" "), class: "m-area" }));
+    else svg.append(svgEl("polyline", { points: pts.map(px).join(" "), class: "m-line" }));
+    pts.forEach((p) => dot(p));
+    const mid = m.type === "AREA" ? { x: pts.reduce((s, p) => s + p.x, 0) / pts.length, y: pts.reduce((s, p) => s + p.y, 0) / pts.length } : pts[Math.floor((pts.length - 1) / 2)];
+    const next = m.type === "AREA" ? mid : pts[Math.floor((pts.length - 1) / 2) + 1] ?? mid;
+    label(((mid.x + next.x) / 2) * cw, ((mid.y + next.y) / 2) * ch - 6, text);
+  }
+
+  // Lo que se está dibujando ahora.
+  if (draft && draft.pageIndex === i && draft.points.length) {
+    const pts = draft.points;
+    const cls = tool === "SCALE2" ? "d-scale" : "d-line";
+    if (tool === "AREA" && pts.length > 2) svg.append(svgEl("polygon", { points: pts.map(px).join(" "), class: "d-area" }));
+    else if (pts.length > 1) svg.append(svgEl("polyline", { points: pts.map(px).join(" "), class: cls }));
+    pts.forEach((p) => dot(p, "d-dot"));
+    const sc = scaleOf(current.id, i);
+    if (tool !== "SCALE2" && sc && pts.length > 1) {
+      const v = M.measureValue(tool === "AREA" ? "AREA" : "LENGTH", pts, o.w, o.h, sc.metersPerPoint);
+      const last = pts.at(-1);
+      label(last.x * cw, last.y * ch - 10, M.formatValue(tool === "AREA" ? "AREA" : "LENGTH", v));
+    }
+  }
+
+  // Escala de la hoja.
+  svg.append(svgEl("text", { x: 8, y: 16, class: "m-scale" }, `Escala: ${scaleText(scaleOf(current.id, i))}`));
+}
+
+const redrawAll = () => overlays.forEach((_, i) => drawOverlay(i));
+
+function setTool(next) {
+  tool = tool === next ? null : next;
+  draft = null;
+  barMsg = "";
+  $("pages").classList.toggle("tool-on", !!tool);
+  document.querySelectorAll(".overlay").forEach((s) => (s.style.pointerEvents = tool ? "all" : "none"));
+  redrawAll();
+  renderBar();
+}
+
+function onPageClick(i, ev) {
+  if (!tool || tool === "RATIO" || !current) return;
+  const o = overlays.get(i);
+  const r = o.svg.getBoundingClientRect();
+  const pt = { x: Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height)) };
+  if (tool !== "SCALE2" && !scaleOf(current.id, i)) {
+    barMsg = "Primero define la escala de esta hoja (botón «Escala»).";
+    return renderBar();
+  }
+  if (!draft || draft.pageIndex !== i) draft = { pageIndex: i, points: [] };
+  if (tool === "SCALE2" && draft.points.length >= 2) draft.points = [];
+  draft.points.push(pt);
+  barMsg = "";
+  drawOverlay(i);
+  if (tool === "DISTANCE" && draft.points.length === 2) finishDraft();
+  else renderBar();
+}
+
+async function saveRows(list, okMsg) {
+  barMsg = "Guardando…";
+  renderBar();
+  try {
+    const rejected = await pushRows([...list, ...touchProject(current.projectId)]);
+    barMsg = rejected ? "Había una versión más nueva en el celular; se muestra esa." : okMsg;
+  } catch (e) {
+    barMsg = e.message === "SESSION" ? "La sesión venció. Vuelve a entrar." : `No se pudo guardar: ${e.message}`;
+  }
+  redrawAll();
+  renderBar();
+}
+
+function finishDraft() {
+  if (!draft || tool === "SCALE2") return renderBar();
+  const { pageIndex, points } = draft;
+  const need = tool === "AREA" ? 3 : 2;
+  if (points.length < need) {
+    barMsg = tool === "AREA" ? "El área necesita al menos 3 puntos." : "Marca al menos 2 puntos.";
+    return renderBar();
+  }
+  const o = overlays.get(pageIndex);
+  const sc = scaleOf(current.id, pageIndex);
+  const type = tool;
+  const row = rowFor("measurements", {
+    id: uuid(), documentId: current.id, pageIndex, type, points: M.encode(points),
+    value: M.measureValue(type, points, o.w, o.h, sc.metersPerPoint), unit: "M", label: "", pinId: null, createdAt: Date.now(),
+  });
+  draft = null;
+  saveRows([row], "Medición guardada. Llegará al celular en la próxima sincronización.");
+}
+
+/** Guarda la escala de una hoja y recalcula las mediciones que ya tenía. */
+function saveScale(pageIndex, method, metersPerPoint, ratioLabel) {
+  const o = overlays.get(pageIndex);
+  const list = [rowFor("page_scales", { documentId: current.id, pageIndex, method, metersPerPoint, displayUnit: "M", ratioLabel })];
+  for (const m of measurementsOf(current.id, pageIndex)) {
+    list.push(rowFor("measurements", { ...m, value: M.measureValue(m.type, M.decode(m.points), o.w, o.h, metersPerPoint) }));
+  }
+  draft = null;
+  tool = null;
+  $("pages").classList.remove("tool-on");
+  document.querySelectorAll(".overlay").forEach((s) => (s.style.pointerEvents = "none"));
+  saveRows(list, "Escala guardada.");
+}
+
+function renderBar() {
+  const bar = $("measure-bar");
+  if (!current) return void bar.replaceChildren();
+  const pageCount = d_pageCount();
+  const btn = (key, label) => el("button", { class: `chip ${tool === key ? "on" : ""}`, onclick: () => setTool(key) }, label);
+  const parts = [
+    el("span", { class: "muted small" }, "Medir:"),
+    btn("SCALE2", "Escala con 2 puntos"),
+    btn("RATIO", "Escala 1:N"),
+    ...Object.entries(TOOLS).map(([k, label]) => btn(k, label)),
+    el("button", { class: `chip ${listOpen ? "on" : ""}`, onclick: () => { listOpen = !listOpen; renderBar(); } }, `Mediciones (${measurementsOf(current.id).length})`),
+  ];
+  const panel = [];
+  if (tool === "RATIO") {
+    const ratio = el("input", { type: "number", min: "1", step: "any", placeholder: "50", value: "50", class: "narrow-input" });
+    const pageSel = el("select", {}, [...Array(pageCount).keys()].map((i) => el("option", { value: i }, `Hoja ${i + 1}`)));
+    panel.push(el("form", { class: "tool-panel", onsubmit: (ev) => {
+      ev.preventDefault();
+      const n = Number(ratio.value);
+      if (!(n > 0)) return;
+      saveScale(Number(pageSel.value), "RATIO", M.metersPerPointFromRatio(n), `1:${Math.round(n)}`);
+    } }, "Escala 1:", ratio, pageCount > 1 ? pageSel : null, el("button", { type: "submit" }, "Aplicar"), el("span", { class: "muted small" }, "Solo es correcta si el PDF está a tamaño real de papel.")));
+  } else if (tool === "SCALE2") {
+    if (draft?.points.length === 2) {
+      const real = el("input", { type: "number", min: "0", step: "any", placeholder: "metros", class: "narrow-input", required: "" });
+      panel.push(el("form", { class: "tool-panel", onsubmit: (ev) => {
+        ev.preventDefault();
+        const o = overlays.get(draft.pageIndex);
+        const [a, b] = draft.points;
+        const mpp = M.metersPerPointFromTwoPoints(a, b, o.w, o.h, Number(real.value));
+        if (!mpp) { barMsg = "Los dos puntos están en el mismo lugar o la distancia no es válida."; return renderBar(); }
+        saveScale(draft.pageIndex, "TWO_POINTS", mpp, `1:${Math.round(M.ratioOf(mpp))}`);
+      } }, "Distancia real entre los 2 puntos (m):", real, el("button", { type: "submit" }, "Guardar escala"), el("button", { type: "button", class: "ghost", onclick: () => { draft = null; redrawAll(); renderBar(); } }, "Repetir")));
+    } else panel.push(el("p", { class: "tool-panel muted small" }, "Marca en el plano dos puntos cuya distancia real conozcas."));
+  } else if (tool) {
+    const n = draft?.points.length ?? 0;
+    const help = tool === "DISTANCE" ? "Marca 2 puntos." : "Marca los puntos; doble clic o «Terminar» para cerrar.";
+    panel.push(el("div", { class: "tool-panel" },
+      el("span", { class: "muted small" }, `${help} Puntos: ${n}`),
+      tool !== "DISTANCE" ? el("button", { onclick: finishDraft }, "Terminar") : null,
+      n ? el("button", { class: "ghost", onclick: () => { draft.points.pop(); drawOverlay(draft.pageIndex); renderBar(); } }, "Quitar último") : null,
+      n ? el("button", { class: "ghost", onclick: () => { const i = draft.pageIndex; draft = null; drawOverlay(i); renderBar(); } }, "Cancelar") : null,
+    ));
+  }
+  if (barMsg) panel.push(el("p", { class: "small tool-msg", role: "status" }, barMsg));
+  if (listOpen) panel.push(measureList());
+  bar.replaceChildren(el("div", { class: "viewer-head" }, parts), ...panel);
+}
+
+const d_pageCount = () => current?.pageCount || 1;
+
+function measureList() {
+  const list = measurementsOf(current.id);
+  if (!list.length) return el("p", { class: "muted small tool-panel" }, "Aún no hay mediciones en este plano.");
+  return el("div", { class: "mlist" }, list.map((m) => {
+    const name = el("input", { value: m.label || "", placeholder: "Etiqueta", class: "m-name" });
+    name.addEventListener("change", () => saveRows([rowFor("measurements", { ...m, label: name.value.trim() })], "Etiqueta guardada."));
+    return el("div", { class: "mrow" },
+      el("span", { class: "small" }, `${TOOLS[m.type] || m.type} · hoja ${m.pageIndex + 1}`),
+      el("strong", {}, M.formatValue(m.type, m.value)),
+      name,
+      el("button", { class: "ghost", title: "Borrar", onclick: () => { if (confirm("¿Borrar esta medición?")) saveRows([rowFor("measurements", { ...m, deletedAt: Date.now() })], "Medición borrada (queda en la papelera del celular)."); } }, "✕"),
+    );
+  }));
 }
 
 // ------------------------------------------------------------------ arranque

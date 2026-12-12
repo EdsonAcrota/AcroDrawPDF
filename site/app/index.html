@@ -4,13 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AcroDrawPDF · Web</title>
-<link rel="stylesheet" href="app.css?v=202612120329">
-<script src="config.js?v=202612120329"></script>
-<script type="module" src="app.js?v=202612120329"></script>
+<link rel="stylesheet" href="app.css?v=202612120352">
+<script src="config.js?v=202612120352"></script>
+<script type="module" src="app.js?v=202612120352"></script>
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="#">AcroDrawPDF</a>
+  <button id="menu-btn" class="ghost" title="Planos" aria-label="Planos" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+  <a class="brand" href="#"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>AcroDrawPDF</a>
+  <span id="avatar" class="avatar" hidden></span>
   <span id="who" class="who"></span>
   <button id="report-btn" class="ghost" hidden>Informe</button>
   <button id="refresh" class="ghost" hidden>Actualizar</button>
@@ -53,6 +55,7 @@
 
 <main id="workspace" hidden>
   <aside class="side">
+    <input id="doc-search" type="search" placeholder="Buscar plano…" autocomplete="off">
     <div id="status" class="muted small"></div>
     <nav id="projects"></nav>
   </aside>
@@ -60,6 +63,12 @@
     <div id="viewer-head" class="viewer-head"></div>
     <div id="measure-bar" class="measure-bar"></div>
     <div id="stage" class="stage"><div id="sizer"><div id="pages" class="pages"><p class="muted center">Elige un plano.</p></div></div></div>
+    <div class="zoombar" id="zoombar" hidden>
+      <button title="Alejar" aria-label="Alejar"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
+      <span id="zoom-label" class="zoom-label">100%</span>
+      <button title="Acercar" aria-label="Acercar"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button title="Ajustar al ancho" aria-label="Ajustar al ancho"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    </div>
   </section>
   <aside id="ficha" class="ficha" hidden></aside>
 </main>

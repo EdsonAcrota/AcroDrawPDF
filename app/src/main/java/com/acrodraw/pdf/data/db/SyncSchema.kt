@@ -82,6 +82,8 @@ object SyncSchema {
     val SUPPORT_SQL: List<String> = buildList {
         add("CREATE TABLE IF NOT EXISTS sync_ctl (id INTEGER PRIMARY KEY CHECK (id = 0), applying INTEGER NOT NULL)")
         add("INSERT OR IGNORE INTO sync_ctl (id, applying) VALUES (0, 0)")
+        // Archivos ya subidos a la nube (ruta relativa a la carpeta privada y su tamaño).
+        add("CREATE TABLE IF NOT EXISTS file_sync (rel TEXT PRIMARY KEY, size INTEGER NOT NULL, uploadedAt INTEGER NOT NULL)")
         // Si la app se cerró a mitad de una sincronización, la marca no debe quedar encendida.
         add("UPDATE sync_ctl SET applying = 0")
         TABLES.forEach { t ->

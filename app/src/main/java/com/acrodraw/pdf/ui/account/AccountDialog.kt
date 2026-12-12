@@ -65,7 +65,7 @@ fun AccountDialog(onDismiss: () -> Unit, viewModel: AccountViewModel = hiltViewM
                         OutlinedButton(onClick = viewModel::signOut) { Text("Cerrar sesión") }
                     }
                     Text(
-                        "Los planos y fotos se sincronizarán en la próxima versión; por ahora viajan los proyectos, observaciones, historial y mediciones.",
+                        "Se sincronizan proyectos, planos, observaciones, fotos, historial y mediciones. Los archivos de otro dispositivo se descargan la primera vez.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -64,6 +64,14 @@ fun PinPriority.label(): String = when (this) {
     PinPriority.CRITICAL -> "Crítica"
 }
 
+/** Para un RFI los estados se leen como el ciclo de una consulta. */
+fun PinStatus.label(rfi: Boolean): String = if (!rfi) label() else when (this) {
+    PinStatus.OPEN -> "Sin respuesta"
+    PinStatus.IN_PROGRESS -> "En revisión"
+    PinStatus.RESOLVED -> "Respondida"
+    PinStatus.DISMISSED -> "Anulada"
+}
+
 fun PinStatus.label(): String = when (this) {
     PinStatus.OPEN -> "Abierto"
     PinStatus.IN_PROGRESS -> "En proceso"

@@ -117,6 +117,13 @@ interface PinDao {
     @Query("SELECT COALESCE(MAX(number), 0) + 1 FROM pins WHERE documentId = :documentId")
     suspend fun nextNumber(documentId: String): Int
 
+    /** Siguiente correlativo de RFI del proyecto al que pertenece el plano. */
+    @Query(
+        "SELECT COALESCE(MAX(p.rfiNumber), 0) + 1 FROM pins p JOIN documents d ON p.documentId = d.id " +
+            "WHERE d.projectId = (SELECT projectId FROM documents WHERE id = :documentId)",
+    )
+    suspend fun nextRfiNumber(documentId: String): Int
+
     @Query("SELECT d.projectId AS ownerId, p.status AS status, COUNT(*) AS n FROM pins p JOIN documents d ON p.documentId = d.id GROUP BY d.projectId, p.status")
     fun observeCountsByProject(): Flow<List<StatusCount>>
 

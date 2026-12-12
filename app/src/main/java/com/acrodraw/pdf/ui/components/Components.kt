@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -45,15 +46,17 @@ import kotlinx.coroutines.withContext
 
 /** Marcador numerado con el color del estado. Mantiene su tamaño en pantalla con cualquier zoom. */
 @Composable
-fun PinMarker(number: Int, status: PinStatus, selected: Boolean, modifier: Modifier = Modifier, size: Dp = 30.dp) {
+fun PinMarker(number: Int, status: PinStatus, selected: Boolean, modifier: Modifier = Modifier, size: Dp = 30.dp, rfi: Boolean = false) {
     val color = StatusColors.of(status)
+    // Los RFI se distinguen con una marca cuadrada.
+    val shape = if (rfi) RoundedCornerShape(28) else CircleShape
     Box(
         modifier
             .size(if (selected) size + 6.dp else size)
-            .shadow(if (selected) 8.dp else 3.dp, CircleShape)
-            .background(Color.White, CircleShape)
+            .shadow(if (selected) 8.dp else 3.dp, shape)
+            .background(Color.White, shape)
             .padding(2.5.dp)
-            .background(color, CircleShape),
+            .background(color, shape),
         contentAlignment = Alignment.Center,
     ) {
         Text(

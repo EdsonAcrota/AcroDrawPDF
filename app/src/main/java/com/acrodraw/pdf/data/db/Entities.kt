@@ -130,7 +130,18 @@ data class PinEntity(
     val dueDate: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = createdAt,
+    /** RFI (solicitud de información): la nota es la pregunta y se espera una respuesta. */
+    @ColumnInfo(defaultValue = "0") val isRfi: Boolean = false,
+    /** Correlativo de RFI en todo el proyecto (RFI-001…); se conserva aunque deje de ser RFI. */
+    val rfiNumber: Int? = null,
+    val answer: String? = null,
+    val answeredBy: String? = null,
+    val answeredAt: Long? = null,
 )
+
+/** Código visible: "RFI-007" si es RFI, si no null. */
+val PinEntity.rfiCode: String?
+    get() = if (isRfi && rfiNumber != null) "RFI-" + rfiNumber.toString().padStart(3, '0') else null
 
 @Entity(
     tableName = "photos",

@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PageScaleEntity::class,
         MeasurementEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AcroDrawDatabase : RoomDatabase() {
@@ -58,6 +58,16 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
 }
 
 /** v2 → v3: subcarpetas dentro de cada especialidad. */
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `pins` ADD COLUMN `isRfi` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `pins` ADD COLUMN `rfiNumber` INTEGER")
+        db.execSQL("ALTER TABLE `pins` ADD COLUMN `answer` TEXT")
+        db.execSQL("ALTER TABLE `pins` ADD COLUMN `answeredBy` TEXT")
+        db.execSQL("ALTER TABLE `pins` ADD COLUMN `answeredAt` INTEGER")
+    }
+}
+
 val MIGRATION_2_3 = object : Migration(2, 3) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE `specialties` ADD COLUMN `parentId` TEXT")

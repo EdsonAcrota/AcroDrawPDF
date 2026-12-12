@@ -23,6 +23,7 @@ type Env = { Variables: { userId: string } };
  *  GET  /sync/pull?since=rev    → baja cambios
  *  POST /files/upload {key, contentType} → URL firmada para subir (PUT)
  *  POST /files/download {key}   → URL firmada para bajar (GET)
+ *  GET  /files/raw?key=...      → el archivo mismo, para la web
  */
 export function createApp(deps: Deps) {
   const app = new Hono<Env>();
@@ -77,6 +78,16 @@ export function createApp(deps: Deps) {
     const body = (await c.req.json().catch(() => null)) as { key?: string } | null;
     if (!body?.key) throw new BadRequest("Falta key");
     return c.json({ url: await deps.files.download(safeKey(c.get("userId"), body.key)) });
+  });
+
+  app.get("/files/raw", async (c) => {
+    const key = c.req.query("key");
+    if (!key) throw new BadRequest("Falta key");
+    const file = await deps.files.read(safeKey(c.get("userId"), key));
+    if (!file?.body) return c.json({ error: "Archivo no encontrado" }, 404);
+    const headers: Record<string, string> = { "Content-Type": file.contentType, "Cache-Control": "private, max-age=3600" };
+    if (file.size != null) headers["Content-Length"] = String(file.size);
+    return new Response(file.body, { headers });
   });
 
   app.onError((err, c) => {

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AcroDrawPDF · Web</title>
+<link rel="stylesheet" href="app.css">
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#">AcroDrawPDF</a>
+  <span id="who" class="who"></span>
+  <button id="refresh" class="ghost" hidden>Actualizar</button>
+  <button id="logout" class="ghost" hidden>Salir</button>
+</header>
+
+<section id="login" class="card narrow" hidden>
+  <h1>Entrar</h1>
+  <p class="muted">Usa la misma cuenta que en la app del celular.</p>
+  <form id="login-form">
+    <label>Correo <input id="email" type="email" autocomplete="username" required></label>
+    <label>Contraseña <input id="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit">Iniciar sesión</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+</section>
+
+<section id="setup" class="card narrow" hidden>
+  <h1>Falta la dirección de la API</h1>
+  <p class="muted">Pega la URL de la función <code>api</code> de Neon (aparece en GitHub → Actions → «Nube (API en Neon)»).</p>
+  <form id="setup-form">
+    <label>Dirección <input id="api-url" type="url" placeholder="https://…compute…neon.tech" required></label>
+    <button type="submit">Guardar</button>
+  </form>
+</section>
+
+<main id="workspace" hidden>
+  <aside class="side">
+    <div id="status" class="muted small"></div>
+    <nav id="projects"></nav>
+  </aside>
+  <section class="viewer">
+    <div id="viewer-head" class="viewer-head"></div>
+    <div id="pages" class="pages"><p class="muted center">Elige un plano.</p></div>
+  </section>
+  <aside id="ficha" class="ficha" hidden></aside>
+</main>
+</body>
+</html>

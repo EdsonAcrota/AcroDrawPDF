@@ -34,6 +34,10 @@ beforeAll(async () => {
   const files: FileSigner = {
     upload: async (key) => `https://files.test/put/${key}`,
     download: async (key) => `https://files.test/get/${key}`,
+    read: async (key) =>
+      key.endsWith("missing.jpg")
+        ? null
+        : { body: new Response(`contenido de ${key}`).body, contentType: "image/jpeg", size: undefined },
   };
   app = createApp({ pool, verify: jwtVerifier(createLocalJWKSet({ keys: [jwk] }), AUTH), files, allowedOrigins: ["https://edsonacrota.github.io"] });
 });
@@ -137,6 +141,15 @@ describe("files", () => {
     expect(up.json.url).toBe("https://files.test/put/u1/photos/abc.jpg");
     const down = await call("POST", "/files/download", "u1", { key: "photos/abc.jpg" });
     expect(down.json.url).toBe("https://files.test/get/u1/photos/abc.jpg");
+  });
+
+  it("entrega el archivo a la web con su tipo", async () => {
+    const res = await app.request("/files/raw?key=photos/abc.jpg", { headers: { Authorization: `Bearer ${await sign("u1")}` } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/jpeg");
+    expect(await res.text()).toBe("contenido de u1/photos/abc.jpg");
+    const missing = await app.request("/files/raw?key=photos/missing.jpg", { headers: { Authorization: `Bearer ${await sign("u1")}` } });
+    expect(missing.status).toBe(404);
   });
 
   it("no deja salir de la carpeta", async () => {

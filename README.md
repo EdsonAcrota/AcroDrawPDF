@@ -13,3 +13,7 @@ App Android para anotar planos en PDF: pines numerados en cualquier página, con
 ```
 
 Cada push y pull request compila un APK de depuración en GitHub Actions (pestaña **Actions**, artefacto `app-debug`).
+
+## Web (GitHub Pages)
+
+La carpeta `site/` se publica con el workflow `.github/workflows/pages.yml` en cada push a `main` que la cambie (o a mano desde **Actions → Publicar web → Run workflow**). En **Settings → Pages**, la fuente debe ser **GitHub Actions**.

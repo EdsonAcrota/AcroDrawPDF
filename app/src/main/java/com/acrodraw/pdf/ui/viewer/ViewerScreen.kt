@@ -107,7 +107,15 @@ import com.acrodraw.pdf.data.measure.MeasureMath
 import com.acrodraw.pdf.data.measure.NPoint
 import com.acrodraw.pdf.data.db.PinEntity
 import com.acrodraw.pdf.data.db.PinStatus
-import com.acrodraw.pdf.data.db.rfiCode
+import com.acrodraw.pdf.data.db.code
+import com.acrodraw.pdf.ui.project.ExportProgressDialog
+import com.acrodraw.pdf.ui.project.sendMail
+import com.acrodraw.pdf.data.db.AnnotationEntity
+import com.acrodraw.pdf.data.db.AnnotationType
+import com.acrodraw.pdf.data.db.SpecialtyEntity
+import com.acrodraw.pdf.data.annot.AnnotGeometry
+import com.acrodraw.pdf.data.annot.DPoint
+import androidx.compose.material.icons.outlined.Brush
 import com.acrodraw.pdf.ui.components.PinMarker
 import com.acrodraw.pdf.ui.theme.label
 import kotlinx.coroutines.FlowPreview
@@ -176,6 +184,17 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     var loupe by remember { mutableStateOf<NPoint?>(null) }
     LaunchedEffect(page, measureTool) { draft = emptyList() }
 
+    // Anotaciones
+    val annotations by viewModel.annotations.collectAsStateWithLifecycle()
+    var annotTool by remember { mutableStateOf<AnnotationType?>(null) }
+    var annotColor by rememberSaveable { mutableStateOf(ANNOT_COLORS.first()) }
+    var annotDraft by remember { mutableStateOf<AnnotDraft?>(null) }
+    var textAt by remember { mutableStateOf<NPoint?>(null) }
+    var editingAnnot by remember { mutableStateOf<AnnotationEntity?>(null) }
+    val people by viewModel.people.collectAsStateWithLifecycle()
+    val specialties by viewModel.specialties.collectAsStateWithLifecycle()
+    val allFolders by viewModel.allFolders.collectAsStateWithLifecycle()
+
     val pageInfo: PageEntity? = pages.getOrNull(page)
     val aspect = pageInfo?.let { it.widthPt / it.heightPt } ?: 1.414f
     val (pageW, origin) = fitPage(viewSize, aspect)
@@ -185,6 +204,7 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     val pageScale = scales[page]
     // Punto de una medición guardada que se está moviendo: (id, puntos provisionales).
     var movingMeasure by remember { mutableStateOf<Pair<String, List<NPoint>>?>(null) }
+    val pageAnnotations = annotations.filter { it.pageIndex == page }
     val pageMeasurements = measurements.filter { it.pageIndex == page }.map { m ->
         val mv = movingMeasure
         if (mv != null && mv.first == m.id && pageInfo != null && pageScale != null) {
@@ -216,6 +236,9 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
         }
     }
     LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(Unit) { viewModel.mail.collect { m -> sendMail(context, m.file, m.to, m.subject, m.body) } }
+    val sending by viewModel.sending.collectAsStateWithLifecycle()
+    sending?.let { ExportProgressDialog(it) }
 
     suspend fun animateView(targetZoom: Float, targetPan: Offset) {
         val z0 = zoom
@@ -241,9 +264,17 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
         }
     }
 
+    /** Punto donde se va a crear un pin; antes se pregunta si es observación o RFI. */
+    var newPinAt by remember { mutableStateOf<Offset?>(null) }
     fun addPinAt(x: Float, y: Float) {
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        viewModel.addPin(page, x, y) { selectedId = it }
+        newPinAt = Offset(x, y)
+    }
+    newPinAt?.let { at ->
+        NewPinDialog(
+            onDismiss = { newPinAt = null },
+            onPick = { rfi -> newPinAt = null; viewModel.addPin(page, at.x, at.y, rfi) { selectedId = it } },
+        )
     }
 
     // Página completa a resolución media; se vuelve a pedir si cambia de página o de tamaño.
@@ -314,8 +345,19 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                         Icon(Icons.Outlined.CenterFocusStrong, "Ajustar a pantalla")
                     }
                     IconButton(onClick = {
+                        annotTool = if (annotTool != null) null else AnnotationType.CLOUD
+                        measureTool = null
+                        selectedId = null
+                    }) {
+                        Icon(
+                            Icons.Outlined.Brush, "Anotar en el plano",
+                            tint = if (annotTool != null) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                        )
+                    }
+                    IconButton(onClick = {
                         measureTool = if (measureTool != null) null
                         else if (pageScale != null) MeasureTool.DISTANCE else MeasureTool.CALIBRATE
+                        annotTool = null
                         selectedId = null
                     }) {
                         Icon(
@@ -348,9 +390,9 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                     .clip(MaterialTheme.shapes.extraSmall)
                     .background(MaterialTheme.colorScheme.surfaceContainer)
                     .onSizeChanged { viewSize = it }
-                    .pointerInput(aspect, measureTool != null) {
-                        // Al medir, un dedo coloca puntos: el desplazamiento y el zoom se hacen con dos dedos.
-                        val measuring = measureTool != null
+                    .pointerInput(aspect, measureTool != null || annotTool != null) {
+                        // Al medir o anotar, un dedo dibuja: el desplazamiento y el zoom se hacen con dos dedos.
+                        val measuring = measureTool != null || annotTool != null
                         val slop = viewConfiguration.touchSlop
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
@@ -477,8 +519,55 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                                     }
                                 }
                             } else Modifier)
-                            .pointerInput(page, pageW, pagePins, measureTool) {
-                                if (measureTool != null) return@pointerInput
+                            .then(if (annotTool != null) Modifier.pointerInput(page, pageW, annotTool, annotColor, pageAnnotations) {
+                                val tool = annotTool ?: return@pointerInput
+                                fun norm(p: Offset) = NPoint((p.x / size.width).coerceIn(0f, 1f), (p.y / size.height).coerceIn(0f, 1f))
+                                val slop = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val start = norm(down.position)
+                                    var pts = listOf(start)
+                                    var moved = false
+                                    var cancelled = false
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        // Dos dedos: es zoom o desplazamiento, se descarta el dibujo.
+                                        if (event.changes.count { it.pressed } > 1) { cancelled = true; break }
+                                        val c = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!c.pressed) break
+                                        if (!moved && (c.position - down.position).getDistance() > slop) moved = true
+                                        if (moved && tool != AnnotationType.TEXT) {
+                                            pts = if (tool == AnnotationType.PEN) pts + norm(c.position) else listOf(start, norm(c.position))
+                                            annotDraft = AnnotDraft(tool, pts, annotColor)
+                                            c.consume()
+                                        }
+                                    }
+                                    annotDraft = null
+                                    if (cancelled) return@awaitEachGesture
+                                    if (!moved || tool == AnnotationType.TEXT) {
+                                        // Toque: editar la anotación tocada o, con Texto, escribir uno nuevo.
+                                        val tol = 14.dp.toPx() / zoom
+                                        val hit = pageAnnotations.lastOrNull { a ->
+                                            AnnotGeometry.hit(
+                                                a.type, MeasureMath.decode(a.points), a.text, a.weight,
+                                                size.width.toFloat(), size.height.toFloat(), DPoint(down.position.x, down.position.y), tol,
+                                            )
+                                        }
+                                        if (hit != null) editingAnnot = hit
+                                        else if (tool == AnnotationType.TEXT) textAt = start
+                                        return@awaitEachGesture
+                                    }
+                                    val end = pts.last()
+                                    val big = hypot((end.x - start.x) * size.width, (end.y - start.y) * size.height) > 12.dp.toPx() / zoom
+                                    if (big) {
+                                        val saved = if (tool == AnnotationType.PEN) AnnotGeometry.simplify(pts, 0.0015f / zoom) else pts
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.addAnnotation(page, tool, saved, "", annotColor, 1f)
+                                    }
+                                }
+                            } else Modifier)
+                            .pointerInput(page, pageW, pagePins, measureTool, annotTool) {
+                                if (measureTool != null || annotTool != null) return@pointerInput
                                 detectTapGestures(
                                     onLongPress = { p ->
                                         // Si se mantuvo pulsado sobre un pin, lo gestiona el arrastre del pin.
@@ -513,6 +602,8 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                                 contentScale = ContentScale.FillBounds,
                             )
                         }
+
+                        AnnotOverlay(pageAnnotations, annotDraft?.takeIf { annotTool != null })
 
                         MeasureOverlay(
                             measurements = pageMeasurements,
@@ -619,6 +710,17 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                         onClose = { measureTool = null },
                         modifier = Modifier.align(Alignment.TopCenter).padding(12.dp).fillMaxWidth(),
                     )
+                } else if (annotTool != null) {
+                    AnnotToolbar(
+                        tool = annotTool!!,
+                        color = annotColor,
+                        canUndo = pageAnnotations.isNotEmpty(),
+                        onTool = { annotTool = it },
+                        onColor = { annotColor = it },
+                        onUndo = { pageAnnotations.maxByOrNull { it.createdAt }?.let { viewModel.deleteAnnotation(it) } },
+                        onClose = { annotTool = null },
+                        modifier = Modifier.align(Alignment.TopCenter).padding(12.dp).fillMaxWidth(),
+                    )
                 } else if (pageInfo != null && pins.none { it.pageIndex == page }) {
                     Surface(
                         Modifier.align(Alignment.TopCenter).padding(12.dp),
@@ -685,6 +787,33 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
         )
     }
 
+    textAt?.let { at ->
+        AnnotTextDialog(
+            initial = "",
+            onDismiss = { textAt = null },
+            onConfirm = { text ->
+                viewModel.addAnnotation(page, AnnotationType.TEXT, listOf(at), text, annotColor, 1f)
+                textAt = null
+            },
+        )
+    }
+
+    editingAnnot?.let { a ->
+        AnnotEditDialog(
+            a = a,
+            onSave = { viewModel.updateAnnotation(it); editingAnnot = null },
+            onDelete = {
+                viewModel.deleteAnnotation(a)
+                editingAnnot = null
+                scope.launch {
+                    val r = snackbar.showSnackbar("${a.type.label()} borrada", actionLabel = "Deshacer")
+                    if (r == SnackbarResult.ActionPerformed) viewModel.restoreAnnotation()
+                }
+            },
+            onDismiss = { editingAnnot = null },
+        )
+    }
+
     if (showList) {
         ModalBottomSheet(onDismissRequest = { showList = false }) {
             PinList(
@@ -701,11 +830,14 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
     if (selected != null && dragging == null) {
         ModalBottomSheet(
             onDismissRequest = { selectedId = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             scrimColor = Color.Transparent,
         ) {
             val photos by remember(selected.id) { viewModel.photosOf(selected.id) }.collectAsStateWithLifecycle(emptyList())
             val values by remember(selected.id) { viewModel.valuesOf(selected.id) }.collectAsStateWithLifecycle(emptyMap())
+            val events by remember(selected.id) { viewModel.eventsOf(selected.id) }.collectAsStateWithLifecycle(emptyList())
+            val pinFiles by remember(selected.id) { viewModel.attachmentsOf(selected.id) }.collectAsStateWithLifecycle(emptyList())
+            val docSpecialty = document?.specialtyId
             PinSheet(
                 pin = selected,
                 photos = photos,
@@ -718,12 +850,22 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                 onFieldChange = { fieldId, value -> viewModel.setFieldValue(selected.id, fieldId, value) },
                 onChange = viewModel::updatePin,
                 onSetRfi = viewModel::setRfi,
+                people = people,
+                specialties = specialties,
+                preferredSpecialty = topSpecialty(docSpecialty, allFolders),
+                events = events,
+                onAddPerson = { name -> viewModel.addPerson(name, topSpecialty(docSpecialty, allFolders)) },
+                onAddEvent = { type, text, author, status, files -> viewModel.addEvent(selected, type, text, author, status, files) },
+                attachments = pinFiles.groupBy { it.eventId },
+                nameOf = viewModel::attachmentName,
+                onMail = { viewModel.mailPin(selected) },
+                onDeleteEvent = viewModel::deleteEvent,
                 onDelete = {
                     val removed = selected
                     viewModel.deletePin(removed)
                     selectedId = null
                     scope.launch {
-                        val r = snackbar.showSnackbar("Observación ${removed.number} eliminada", actionLabel = "Deshacer")
+                        val r = snackbar.showSnackbar("${removed.code} eliminada", actionLabel = "Deshacer")
                         if (r == SnackbarResult.ActionPerformed) viewModel.restorePin(removed) else viewModel.purgeDeleted()
                     }
                 },
@@ -739,6 +881,17 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
             }
         }
     }
+}
+
+/** Especialidad de primer nivel que contiene la carpeta [folderId]. */
+private fun topSpecialty(folderId: String?, folders: List<SpecialtyEntity>): String? {
+    var id = folderId ?: return null
+    var guard = 0
+    while (guard++ < 50) {
+        val f = folders.firstOrNull { it.id == id } ?: return null
+        id = f.parentId ?: return f.id
+    }
+    return null
 }
 
 @Composable
@@ -802,7 +955,7 @@ private fun PinList(
                     modifier = Modifier.clickable { onSelect(pin) },
                     leadingContent = { PinMarker(if (pin.isRfi) pin.rfiNumber ?: pin.number else pin.number, pin.status, selected = false, rfi = pin.isRfi) },
                     headlineContent = {
-                        Text((pin.rfiCode?.let { "$it · " } ?: "") + pin.title.ifBlank { "Sin título" }, maxLines = 1)
+                        Text(pin.code + " · " + pin.title.ifBlank { "Sin título" }, maxLines = 1)
                     },
                     supportingContent = {
                         Text("Pág. ${pin.pageIndex + 1} · ${pin.status.label(pin.isRfi)}" + if (pin.note.isNotBlank()) " · ${pin.note}" else "", maxLines = 1)

@@ -72,6 +72,14 @@ fun PinStatus.label(rfi: Boolean): String = if (!rfi) label() else when (this) {
     PinStatus.DISMISSED -> "Anulada"
 }
 
+fun com.acrodraw.pdf.data.db.PinEventType.label(rfi: Boolean = false): String = when (this) {
+    com.acrodraw.pdf.data.db.PinEventType.STATUS -> "Cambio de estado"
+    com.acrodraw.pdf.data.db.PinEventType.ASSIGNED -> if (rfi) "Asignada a" else "Asignada a"
+    com.acrodraw.pdf.data.db.PinEventType.FIX -> "Subsanación"
+    com.acrodraw.pdf.data.db.PinEventType.ANSWER -> "Respuesta"
+    com.acrodraw.pdf.data.db.PinEventType.COMMENT -> "Comentario"
+}
+
 fun PinStatus.label(): String = when (this) {
     PinStatus.OPEN -> "Abierto"
     PinStatus.IN_PROGRESS -> "En proceso"

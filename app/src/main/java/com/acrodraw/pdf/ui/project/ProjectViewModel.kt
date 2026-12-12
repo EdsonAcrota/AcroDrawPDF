@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import com.acrodraw.pdf.data.export.ExportKind
+import com.acrodraw.pdf.data.db.PersonDao
+import com.acrodraw.pdf.data.db.PersonEntity
 import com.acrodraw.pdf.data.export.ProjectExporter
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -46,6 +48,7 @@ class ProjectViewModel @Inject constructor(
     private val importer: PdfImporter,
     private val documents: DocumentRepository,
     private val exporter: ProjectExporter,
+    private val personDao: PersonDao,
 ) : ViewModel() {
     private val projectId: String = checkNotNull(savedState["projectId"])
 
@@ -65,6 +68,24 @@ class ProjectViewModel @Inject constructor(
             .map { d -> DocumentSummary(d, byDoc[d.id].orEmpty().associate { it.status to it.n }) }
         buildFolderTree(specialties, summaries)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Catálogo de responsables del proyecto. */
+    val people = personDao.observeByProject(projectId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun newPerson(name: String, company: String, role: String, specialtyId: String?, email: String, phone: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            personDao.upsert(PersonEntity(projectId = projectId, name = name, company = company, role = role, specialtyId = specialtyId, email = email, phone = phone))
+        }
+    }
+
+    fun savePerson(person: PersonEntity) {
+        viewModelScope.launch { personDao.upsert(person) }
+    }
+
+    fun deletePerson(person: PersonEntity) {
+        viewModelScope.launch { personDao.delete(person) }
+    }
 
     /** Campos adicionales de los pines de este proyecto. */
     val fields = fieldDao.observeByProject(projectId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -100,6 +121,52 @@ class ProjectViewModel @Inject constructor(
 
     private val _exported = Channel<Pair<File, ExportKind>>(Channel.BUFFERED)
     val exported = _exported.receiveAsFlow()
+
+    /** PDF de pendientes listo para mandarlo por correo a un responsable. */
+    class Mail(val file: File, val to: String, val subject: String, val body: String)
+
+    private val _mail = Channel<Mail>(Channel.BUFFERED)
+    val mail = _mail.receiveAsFlow()
+
+    fun mailPerson(person: PersonEntity) {
+        if (_exporting.value != null || person.name.isBlank()) return
+        _exporting.value = "Preparando los pendientes de ${person.name}…"
+        viewModelScope.launch {
+            try {
+                val (file, subject, body) = exporter.exportForAssignee(projectId, person.name) { _exporting.value = it }
+                _mail.send(Mail(file, person.email, subject, body))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _messages.send("No se pudo preparar el PDF: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                _exporting.value = null
+            }
+        }
+    }
+
+    /** PDF de una especialidad (observaciones y/o RFI) para mandarlo a [to] (correos separados por coma). */
+    fun mailSpecialty(specialty: SpecialtyEntity, observations: Boolean, rfis: Boolean, pendingOnly: Boolean, to: List<String>) {
+        if (_exporting.value != null || (!observations && !rfis)) return
+        _exporting.value = "Preparando ${specialty.name}…"
+        viewModelScope.launch {
+            try {
+                val (file, subject, body) = exporter.exportForSpecialty(projectId, specialty.id, observations, rfis, pendingOnly) { _exporting.value = it }
+                _mail.send(Mail(file, to.filter { it.isNotBlank() }.joinToString(","), subject, body))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _messages.send("No se pudo preparar el PDF: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                _exporting.value = null
+            }
+        }
+    }
+
+    /** Fila nueva y vacía en la tabla de responsables. */
+    fun addEmptyPerson() {
+        viewModelScope.launch { personDao.upsert(PersonEntity(projectId = projectId, name = "")) }
+    }
 
     fun export(kind: ExportKind) {
         if (_exporting.value != null) return

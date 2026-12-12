@@ -18,8 +18,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CustomFieldValueEntity::class,
         PageScaleEntity::class,
         MeasurementEntity::class,
+        PersonEntity::class,
+        PinEventEntity::class,
+        AnnotationEntity::class,
+        AttachmentEntity::class,
     ],
-    version = 4,
+    version = 6,
     exportSchema = true,
 )
 abstract class AcroDrawDatabase : RoomDatabase() {
@@ -32,6 +36,10 @@ abstract class AcroDrawDatabase : RoomDatabase() {
     abstract fun customFieldDao(): CustomFieldDao
     abstract fun measureDao(): MeasureDao
     abstract fun exportDao(): ExportDao
+    abstract fun personDao(): PersonDao
+    abstract fun pinEventDao(): PinEventDao
+    abstract fun annotationDao(): AnnotationDao
+    abstract fun attachmentDao(): AttachmentDao
 }
 
 /** v1 → v2: especialidades y hoja de origen del plano. Conserva los datos existentes. */
@@ -72,5 +80,47 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE `specialties` ADD COLUMN `parentId` TEXT")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_specialties_parentId` ON `specialties` (`parentId`)")
+    }
+}
+
+/**
+ * v4 → v5: catálogo de responsables, historial de cada pin y anotaciones sobre el plano.
+ * El SQL es el mismo que genera Room; un test lo compara con el esquema exportado.
+ */
+val MIGRATION_4_5_SQL = listOf(
+    "CREATE TABLE IF NOT EXISTS `people` (`id` TEXT NOT NULL, `projectId` TEXT NOT NULL, `name` TEXT NOT NULL, `company` TEXT NOT NULL, " +
+        "`role` TEXT NOT NULL, `specialtyId` TEXT, `email` TEXT NOT NULL, `phone` TEXT NOT NULL, PRIMARY KEY(`id`), " +
+        "FOREIGN KEY(`projectId`) REFERENCES `projects`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    "CREATE INDEX IF NOT EXISTS `index_people_projectId` ON `people` (`projectId`)",
+    "CREATE TABLE IF NOT EXISTS `pin_events` (`id` TEXT NOT NULL, `pinId` TEXT NOT NULL, `type` TEXT NOT NULL, `text` TEXT NOT NULL, " +
+        "`author` TEXT NOT NULL, `status` TEXT, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`), " +
+        "FOREIGN KEY(`pinId`) REFERENCES `pins`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    "CREATE INDEX IF NOT EXISTS `index_pin_events_pinId` ON `pin_events` (`pinId`)",
+    "CREATE TABLE IF NOT EXISTS `annotations` (`id` TEXT NOT NULL, `documentId` TEXT NOT NULL, `pageIndex` INTEGER NOT NULL, " +
+        "`type` TEXT NOT NULL, `points` TEXT NOT NULL, `text` TEXT NOT NULL, `colorArgb` INTEGER NOT NULL, `weight` REAL NOT NULL, " +
+        "`createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`), " +
+        "FOREIGN KEY(`documentId`) REFERENCES `documents`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    "CREATE INDEX IF NOT EXISTS `index_annotations_documentId_pageIndex` ON `annotations` (`documentId`, `pageIndex`)",
+)
+
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        MIGRATION_4_5_SQL.forEach { db.execSQL(it) }
+    }
+}
+
+/** v5 → v6: fotos y archivos adjuntos a las subsanaciones y comentarios. */
+val MIGRATION_5_6_SQL = listOf(
+    "CREATE TABLE IF NOT EXISTS `attachments` (`id` TEXT NOT NULL, `eventId` TEXT NOT NULL, `pinId` TEXT NOT NULL, `isPhoto` INTEGER NOT NULL, " +
+        "`name` TEXT NOT NULL, `mime` TEXT NOT NULL, `filePath` TEXT NOT NULL, `thumbnailPath` TEXT, `width` INTEGER NOT NULL, " +
+        "`height` INTEGER NOT NULL, `sizeBytes` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`), " +
+        "FOREIGN KEY(`eventId`) REFERENCES `pin_events`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    "CREATE INDEX IF NOT EXISTS `index_attachments_eventId` ON `attachments` (`eventId`)",
+    "CREATE INDEX IF NOT EXISTS `index_attachments_pinId` ON `attachments` (`pinId`)",
+)
+
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        MIGRATION_5_6_SQL.forEach { db.execSQL(it) }
     }
 }

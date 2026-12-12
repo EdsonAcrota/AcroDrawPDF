@@ -4,4 +4,6 @@
     <cache-path name="camera" path="camera/" />
     <!-- Informes exportados para compartir -->
     <cache-path name="exports" path="exports/" />
+    <!-- Adjuntos de subsanaciones, para abrirlos con otra app -->
+    <files-path name="attachments" path="attachments/" />
 </paths>

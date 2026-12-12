@@ -114,7 +114,11 @@ interface PinDao {
     @Query("SELECT * FROM pins WHERE id = :id")
     suspend fun get(id: String): PinEntity?
 
-    @Query("SELECT COALESCE(MAX(number), 0) + 1 FROM pins WHERE documentId = :documentId")
+    /** Siguiente correlativo de observación del proyecto al que pertenece el plano (OBS-001…). */
+    @Query(
+        "SELECT COALESCE(MAX(p.number), 0) + 1 FROM pins p JOIN documents d ON p.documentId = d.id " +
+            "WHERE d.projectId = (SELECT projectId FROM documents WHERE id = :documentId)",
+    )
     suspend fun nextNumber(documentId: String): Int
 
     /** Siguiente correlativo de RFI del proyecto al que pertenece el plano. */
@@ -254,4 +258,88 @@ interface ExportDao {
             "WHERE documents.projectId = :projectId ORDER BY measurements.createdAt",
     )
     suspend fun measurements(projectId: String): List<MeasurementEntity>
+
+    @Query(
+        "SELECT pin_events.* FROM pin_events JOIN pins ON pins.id = pin_events.pinId JOIN documents ON documents.id = pins.documentId " +
+            "WHERE documents.projectId = :projectId ORDER BY pin_events.createdAt",
+    )
+    suspend fun events(projectId: String): List<PinEventEntity>
+
+    @Query(
+        "SELECT annotations.* FROM annotations JOIN documents ON documents.id = annotations.documentId " +
+            "WHERE documents.projectId = :projectId ORDER BY annotations.createdAt",
+    )
+    suspend fun annotations(projectId: String): List<AnnotationEntity>
+
+    @Query("SELECT * FROM people WHERE projectId = :projectId ORDER BY name COLLATE NOCASE")
+    suspend fun people(projectId: String): List<PersonEntity>
+
+    @Query(
+        "SELECT attachments.* FROM attachments JOIN pins ON pins.id = attachments.pinId JOIN documents ON documents.id = pins.documentId " +
+            "WHERE documents.projectId = :projectId ORDER BY attachments.createdAt",
+    )
+    suspend fun attachments(projectId: String): List<AttachmentEntity>
+}
+
+@Dao
+interface PersonDao {
+    @Query("SELECT * FROM people WHERE projectId = :projectId ORDER BY name COLLATE NOCASE")
+    fun observeByProject(projectId: String): Flow<List<PersonEntity>>
+
+    @Upsert
+    suspend fun upsert(person: PersonEntity)
+
+    @Delete
+    suspend fun delete(person: PersonEntity)
+}
+
+@Dao
+interface PinEventDao {
+    @Query("SELECT * FROM pin_events WHERE pinId = :pinId ORDER BY createdAt")
+    fun observeByPin(pinId: String): Flow<List<PinEventEntity>>
+
+    @Query("SELECT * FROM pin_events WHERE pinId = :pinId ORDER BY createdAt DESC LIMIT 1")
+    suspend fun last(pinId: String): PinEventEntity?
+
+    @Query("SELECT * FROM pin_events WHERE pinId = :pinId")
+    suspend fun listByPin(pinId: String): List<PinEventEntity>
+
+    @Upsert
+    suspend fun upsert(event: PinEventEntity)
+
+    @Upsert
+    suspend fun upsertAll(events: List<PinEventEntity>)
+
+    @Delete
+    suspend fun delete(event: PinEventEntity)
+}
+
+@Dao
+interface AnnotationDao {
+    @Query("SELECT * FROM annotations WHERE documentId = :documentId ORDER BY createdAt")
+    fun observeByDocument(documentId: String): Flow<List<AnnotationEntity>>
+
+    @Upsert
+    suspend fun upsert(annotation: AnnotationEntity)
+
+    @Delete
+    suspend fun delete(annotation: AnnotationEntity)
+}
+
+@Dao
+interface AttachmentDao {
+    @Query("SELECT * FROM attachments WHERE pinId = :pinId ORDER BY createdAt")
+    fun observeByPin(pinId: String): Flow<List<AttachmentEntity>>
+
+    @Query("SELECT * FROM attachments WHERE pinId = :pinId")
+    suspend fun listByPin(pinId: String): List<AttachmentEntity>
+
+    @Query("SELECT * FROM attachments WHERE eventId = :eventId")
+    suspend fun listByEvent(eventId: String): List<AttachmentEntity>
+
+    @Upsert
+    suspend fun upsert(attachment: AttachmentEntity)
+
+    @Upsert
+    suspend fun upsertAll(attachments: List<AttachmentEntity>)
 }

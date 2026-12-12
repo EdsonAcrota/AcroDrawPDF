@@ -36,17 +36,20 @@ class PhotoRepository @Inject constructor(
         return file to FileProvider.getUriForFile(context, "${context.packageName}.files", file)
     }
 
-    /** Copia, endereza según EXIF, reduce a 2560 px y guarda la foto con su miniatura. */
-    suspend fun add(pinId: String, source: Uri): Boolean = withContext(Dispatchers.IO) {
+    /** Imagen copiada dentro de la app: archivo, miniatura y tamaño. */
+    class ImportedImage(val file: File, val thumb: File, val width: Int, val height: Int)
+
+    /** Copia, endereza según EXIF y reduce a 2560 px la imagen, con su miniatura, dentro de [folder]. */
+    suspend fun importImage(source: Uri, folder: String): ImportedImage? = withContext(Dispatchers.IO) {
         runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            if (bounds.outWidth <= 0) return@runCatching false
+            if (bounds.outWidth <= 0) return@runCatching null
             var sample = 1
             while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
             val decoded = context.contentResolver.openInputStream(source)?.use {
                 BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-            } ?: return@runCatching false
+            } ?: return@runCatching null
 
             val rotation = context.contentResolver.openInputStream(source)?.use {
                 when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
@@ -61,25 +64,32 @@ class PhotoRepository @Inject constructor(
             val thumb = Bitmap.createScaledBitmap(full, (full.width * ts).roundToInt().coerceAtLeast(1), (full.height * ts).roundToInt().coerceAtLeast(1), true)
 
             val id = newId()
-            val photoFile = File(dir("photos"), "$id.jpg")
-            val thumbFile = File(dir("photos/thumbs"), "$id.jpg")
+            val photoFile = File(dir(folder), "$id.jpg")
+            val thumbFile = File(dir("$folder/thumbs"), "$id.jpg")
             photoFile.outputStream().use { full.compress(Bitmap.CompressFormat.JPEG, 85, it) }
             thumbFile.outputStream().use { thumb.compress(Bitmap.CompressFormat.JPEG, 80, it) }
-            photoDao.upsert(
-                PhotoEntity(
-                    id = id,
-                    pinId = pinId,
-                    filePath = photoFile.absolutePath,
-                    thumbnailPath = thumbFile.absolutePath,
-                    width = full.width,
-                    height = full.height,
-                    sortOrder = photoDao.nextOrder(pinId),
-                ),
-            )
+            val result = ImportedImage(photoFile, thumbFile, full.width, full.height)
             if (thumb !== full) thumb.recycle()
             full.recycle()
-            true
-        }.getOrDefault(false)
+            result
+        }.getOrNull()
+    }
+
+    /** Copia la foto a la observación. */
+    suspend fun add(pinId: String, source: Uri): Boolean {
+        val img = importImage(source, "photos") ?: return false
+        photoDao.upsert(
+            PhotoEntity(
+                id = img.file.nameWithoutExtension,
+                pinId = pinId,
+                filePath = img.file.absolutePath,
+                thumbnailPath = img.thumb.absolutePath,
+                width = img.width,
+                height = img.height,
+                sortOrder = photoDao.nextOrder(pinId),
+            ),
+        )
+        return true
     }
 
     suspend fun updateCaption(photo: PhotoEntity, caption: String) = photoDao.upsert(photo.copy(caption = caption))

@@ -18,6 +18,8 @@ let pool: Pool;
 let app: ReturnType<typeof createApp>;
 let sign: (sub: string, opts?: { iss?: string; exp?: string }) => Promise<string>;
 
+const written: Record<string, { size: number; type: string }> = {};
+
 beforeAll(async () => {
   pool = new Pool({ connectionString: url });
   const { publicKey, privateKey } = await generateKeyPair("EdDSA", { crv: "Ed25519" });
@@ -32,6 +34,9 @@ beforeAll(async () => {
       .setExpirationTime(opts.exp ?? "15m")
       .sign(privateKey);
   const files: FileSigner = {
+    write: async (key, body, type) => {
+      written[key] = { size: body.byteLength, type };
+    },
     upload: async (key) => `https://files.test/put/${key}`,
     download: async (key) => `https://files.test/get/${key}`,
     read: async (key) =>
@@ -150,6 +155,22 @@ describe("files", () => {
     expect(await res.text()).toBe("contenido de u1/photos/abc.jpg");
     const missing = await app.request("/files/raw?key=photos/missing.jpg", { headers: { Authorization: `Bearer ${await sign("u1")}` } });
     expect(missing.status).toBe(404);
+  });
+
+  it("guarda archivos que sube la web", async () => {
+    const res = await app.request("/files/raw?key=attachments/x.png", {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${await sign("u1")}`, "Content-Type": "image/png" },
+      body: new Uint8Array([1, 2, 3]),
+    });
+    expect(res.status).toBe(200);
+    expect(written["u1/attachments/x.png"]).toEqual({ size: 3, type: "image/png" });
+    const bad = await app.request("/files/raw?key=../u2/x.png", {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${await sign("u1")}` },
+      body: new Uint8Array([1]),
+    });
+    expect(bad.status).toBe(400);
   });
 
   it("no deja salir de la carpeta", async () => {

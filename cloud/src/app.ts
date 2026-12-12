@@ -3,7 +3,7 @@ import { cors } from "hono/cors";
 import { createMiddleware } from "hono/factory";
 import type { Pool } from "pg";
 import type { Verifier } from "./auth.js";
-import { userKey, type FileSigner } from "./files.js";
+import { MAX_WEB_UPLOAD, userKey, type FileSigner } from "./files.js";
 import { ensureSchema } from "./schema.js";
 import { BadRequest, parseRows, pull, push } from "./sync.js";
 
@@ -33,7 +33,7 @@ export function createApp(deps: Deps) {
     cors({
       origin: (origin) => (deps.allowedOrigins.includes(origin) || /^http:\/\/localhost(:\d+)?$/.test(origin) ? origin : null),
       allowHeaders: ["Authorization", "Content-Type"],
-      allowMethods: ["GET", "POST", "OPTIONS"],
+      allowMethods: ["GET", "POST", "PUT", "OPTIONS"],
       maxAge: 86400,
     }),
   );
@@ -88,6 +88,19 @@ export function createApp(deps: Deps) {
     const headers: Record<string, string> = { "Content-Type": file.contentType, "Cache-Control": "private, max-age=3600" };
     if (file.size != null) headers["Content-Length"] = String(file.size);
     return new Response(file.body, { headers });
+  });
+
+  app.put("/files/raw", async (c) => {
+    const key = c.req.query("key");
+    if (!key) throw new BadRequest("Falta key");
+    const target = safeKey(c.get("userId"), key);
+    const declared = Number(c.req.header("content-length") ?? "0");
+    if (declared > MAX_WEB_UPLOAD) return c.json({ error: "Archivo demasiado grande (máximo 25 MB)" }, 413);
+    const body = new Uint8Array(await c.req.arrayBuffer());
+    if (body.byteLength === 0) throw new BadRequest("Archivo vacío");
+    if (body.byteLength > MAX_WEB_UPLOAD) return c.json({ error: "Archivo demasiado grande (máximo 25 MB)" }, 413);
+    await deps.files.write(target, body, c.req.header("content-type") || "application/octet-stream");
+    return c.json({ ok: true, key });
   });
 
   app.onError((err, c) => {

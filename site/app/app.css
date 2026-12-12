@@ -1,5 +1,6 @@
 *{box-sizing:border-box}
 body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1d2430;background:#f3f5f8;line-height:1.45}
+[hidden]{display:none!important}
 button{font:inherit;cursor:pointer;border:0;border-radius:8px;padding:.55em 1em;background:#1a5fb4;color:#fff}
 button.ghost{background:transparent;color:#1a5fb4;border:1px solid #c9d3e0}
 input{font:inherit;width:100%;padding:.55em .7em;border:1px solid #c9d3e0;border-radius:8px;margin-top:.25em}

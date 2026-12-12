@@ -2,6 +2,7 @@
 // Login con Managed Better Auth de Neon; datos y archivos desde la API (cloud/).
 import * as pdfjs from "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs";
 import * as M from "./measure.js";
+import * as R from "./report.js";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
 
@@ -289,6 +290,7 @@ function show(id) {
   const inside = id === "workspace";
   $("logout").hidden = !inside;
   $("refresh").hidden = !inside;
+  $("report-btn").hidden = !inside;
   $("who").textContent = inside ? localStorage.getItem("acrodraw.email") || "" : "";
 }
 
@@ -780,6 +782,103 @@ function measureList() {
     );
   }));
 }
+
+// ------------------------------------------------------------------ informes
+
+function openReport() {
+  const projects = rows("projects").filter((p) => !p.archived).sort((a, b) => b.updatedAt - a.updatedAt);
+  if (!projects.length) return;
+  const startProject = current?.projectId ?? projects[0].id;
+  const dlg = el("dialog", { class: "report" });
+  const projSel = el("select", {}, projects.map((p) => el("option", { value: p.id, selected: p.id === startProject ? "" : null }, p.name)));
+  const kinds = { OBS: true, RFI: true };
+  const statuses = new Set(["OPEN", "IN_PROGRESS"]);
+  const check = (label, on, change) => {
+    const box = el("input", { type: "checkbox", checked: on ? "" : null });
+    box.addEventListener("change", () => change(box.checked));
+    return el("label", { class: "inline" }, box, label);
+  };
+  const who = el("select", {});
+  const folder = el("select", {});
+  const docSel = el("select", {});
+  const info = el("p", { class: "muted small", role: "status" });
+  const buttons = [];
+
+  const filters = () => ({
+    projectId: projSel.value,
+    kinds: new Set(Object.keys(kinds).filter((k) => kinds[k])),
+    statuses,
+    assignee: who.value,
+    folderId: folder.value,
+    documentId: docSel.value,
+  });
+  const matching = () => R.selectPins({ pins: rows("pins"), documents: rows("documents"), specialties: rows("specialties") }, filters());
+
+  function fillChoices() {
+    const pid = projSel.value;
+    const people = new Set(rows("pins").filter((p) => rows("documents").some((d) => d.id === p.documentId && d.projectId === pid)).map((p) => (p.assignee || "").trim()).filter(Boolean));
+    who.replaceChildren(el("option", { value: "" }, "Todos los responsables"), ...[...people].sort().map((n) => el("option", { value: n }, n)));
+    folder.replaceChildren(el("option", { value: "" }, "Todas las especialidades"), ...R.folderPaths(rows("specialties"), pid).map((f) => el("option", { value: f.id }, f.label)));
+    docSel.replaceChildren(el("option", { value: "" }, "Todos los planos"), ...rows("documents").filter((d) => d.projectId === pid).sort((a, b) => a.name.localeCompare(b.name)).map((d) => el("option", { value: d.id }, d.name)));
+    refresh();
+  }
+  function refresh() {
+    const n = matching().length;
+    info.textContent = n ? `${n} ${n === 1 ? "ficha entra" : "fichas entran"} en el informe.` : "Ninguna observación cumple estos filtros.";
+    buttons.forEach((b) => (b.disabled = !n));
+  }
+  [projSel].forEach((s) => s.addEventListener("change", fillChoices));
+  [who, folder, docSel].forEach((s) => s.addEventListener("change", refresh));
+
+  async function generate(kind) {
+    const pins = matching();
+    if (!pins.length) return;
+    buttons.forEach((b) => (b.disabled = true));
+    try {
+      const ctx = { rows, fileUrl, pdfjs, code };
+      const entries = await R.buildEntries(ctx, pins, (n, t) => (info.textContent = `Preparando fichas… ${n}/${t}`));
+      const project = db.projects.get(projSel.value);
+      const sub = [project.name, who.value && `Responsable: ${who.value}`, folder.value && folder.options[folder.selectedIndex].text, docSel.value && docSel.options[docSel.selectedIndex].text].filter(Boolean).join(" · ");
+      const title = `Informe de observaciones`;
+      const stamp = new Date().toISOString().slice(0, 10);
+      const base = `${project.name.replace(/[^\w\-]+/g, "_")}_${stamp}`;
+      if (kind === "xlsx") {
+        info.textContent = "Armando el Excel…";
+        R.download(`${base}.xlsx`, await R.buildXlsx({ entries, STATUS, PRIORITY, title }));
+      } else {
+        const html = R.renderHtml({ title, subtitle: sub, entries, STATUS, PRIORITY });
+        if (kind === "html") R.download(`${base}.html`, new Blob([html], { type: "text/html" }));
+        else R.printHtml(html);
+      }
+      info.textContent = kind === "pdf" ? "Se abrió el cuadro de imprimir: elige «Guardar como PDF»." : "Listo, el archivo se descargó.";
+    } catch (e) {
+      info.textContent = e.message === "SESSION" ? "La sesión venció. Vuelve a entrar." : `No se pudo generar: ${e.message}`;
+    } finally {
+      buttons.forEach((b) => (b.disabled = false));
+    }
+  }
+  for (const [kind, label] of [["pdf", "PDF (imprimir)"], ["xlsx", "Excel"], ["html", "HTML"]]) {
+    buttons.push(el("button", { type: "button", "data-kind": kind, onclick: () => generate(kind) }, label));
+  }
+
+  dlg.append(
+    el("h3", {}, "Informe de observaciones"),
+    el("label", {}, "Proyecto", projSel),
+    el("div", { class: "checks" }, el("strong", { class: "small" }, "Tipo:"), check("Observaciones", true, (v) => ((kinds.OBS = v), refresh())), check("RFI", true, (v) => ((kinds.RFI = v), refresh()))),
+    el("div", { class: "checks" }, el("strong", { class: "small" }, "Estado:"), ...Object.entries(STATUS).map(([k, label]) => check(label, statuses.has(k), (v) => ((v ? statuses.add(k) : statuses.delete(k)), refresh())))),
+    el("label", {}, "Responsable", who),
+    el("label", {}, "Especialidad", folder),
+    el("label", {}, "Plano", docSel),
+    info,
+    el("div", { class: "dlg-actions" }, ...buttons, el("button", { type: "button", class: "ghost", onclick: () => dlg.close() }, "Cerrar")),
+  );
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.append(dlg);
+  fillChoices();
+  dlg.showModal();
+}
+
+$("report-btn").addEventListener("click", openReport);
 
 // ------------------------------------------------------------------ arranque
 

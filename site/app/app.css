@@ -74,3 +74,12 @@ code{background:#e8edf3;padding:0 .3em;border-radius:4px}
 .mrow input{margin:0;padding:.25em .5em}
 .mrow button{padding:.2em .6em}
 .overlay *{pointer-events:none}
+dialog.report{border:0;border-radius:12px;padding:20px;width:min(460px,94vw);box-shadow:0 10px 40px #0005}
+dialog.report::backdrop{background:#0006}
+dialog.report h3{margin:0 0 8px}
+dialog.report label{margin:.5em 0;font-size:.85rem;color:#5a6578}
+dialog.report select{font:inherit;width:100%;padding:.4em .5em;margin-top:.2em;border:1px solid #c9d3e0;border-radius:8px;background:#fff;color:#1d2430}
+dialog.report .checks{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:.5em 0}
+dialog.report label.inline{display:flex;align-items:center;gap:4px;margin:0;color:#1d2430}
+.dlg-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.dlg-actions button:disabled{opacity:.5;cursor:default}

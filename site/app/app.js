@@ -291,7 +291,33 @@ function show(id) {
   $("logout").hidden = !inside;
   $("refresh").hidden = !inside;
   $("report-btn").hidden = !inside;
-  $("who").textContent = inside ? localStorage.getItem("acrodraw.email") || "" : "";
+  const mail = localStorage.getItem("acrodraw.email") || "";
+  $("who").textContent = inside ? mail : "";
+  $("avatar").hidden = !inside;
+  $("avatar").textContent = (mail[0] || "?").toUpperCase();
+  $("menu-btn").hidden = !inside;
+  $("zoombar").hidden = !inside;
+  if (!inside) $("workspace").classList.remove("nav-open");
+}
+
+function wireChrome() {
+  const [out, inn, fit] = $("zoombar").querySelectorAll("button");
+  out.onclick = () => zoomBy(1 / 1.25);
+  inn.onclick = () => zoomBy(1.25);
+  fit.onclick = () => fitZoom();
+  $("menu-btn").onclick = () => $("workspace").classList.toggle("nav-open");
+  $("doc-search").oninput = filterDocs;
+}
+
+function filterDocs() {
+  const q = $("doc-search").value.trim().toLowerCase();
+  const nav = $("projects");
+  nav.querySelectorAll(".doc").forEach((b) => (b.hidden = !!q && !b.firstChild.textContent.toLowerCase().includes(q)));
+  const vis = (n) => [...n.querySelectorAll(".doc")].some((b) => !b.hidden);
+  nav.querySelectorAll("details").forEach((d) => {
+    d.hidden = !!q && !vis(d);
+    if (q && vis(d)) d.open = true;
+  });
 }
 
 function renderProjects() {
@@ -316,12 +342,13 @@ function renderProjects() {
     box.append(...tree(null), ...docs.filter((d) => !d.specialtyId || !folderIds.has(d.specialtyId)).map(docButton));
     nav.append(box);
   }
+  filterDocs();
 }
 
 function docButton(d) {
   const pins = rows("pins").filter((p) => p.documentId === d.id);
   const open = pins.filter((p) => p.status === "OPEN" || p.status === "IN_PROGRESS").length;
-  return el("button", { class: "doc", "data-id": d.id, onclick: () => openDocument(d) }, d.name, el("span", { class: "counts" }, `${open}/${pins.length}`));
+  return el("button", { class: "doc", "data-id": d.id, onclick: () => { $("workspace").classList.remove("nav-open"); openDocument(d); } }, d.name, el("span", { class: "counts" }, `${open}/${pins.length}`));
 }
 
 let filter = new Set(["OPEN", "IN_PROGRESS", "RESOLVED", "DISMISSED"]);
@@ -340,7 +367,7 @@ async function openDocument(d) {
   head.replaceChildren(
     el("h2", {}, d.name),
     ...Object.entries(STATUS).map(([k, label]) =>
-      el("button", { class: `chip ${filter.has(k) ? "on" : ""}`, onclick: () => { filter.has(k) ? filter.delete(k) : filter.add(k); openDocument(d); } }, label),
+      el("button", { class: `chip ${filter.has(k) ? "on" : ""}`, "data-s": k, onclick: () => { filter.has(k) ? filter.delete(k) : filter.add(k); openDocument(d); } }, label),
     ),
   );
   const pages = $("pages");
@@ -870,11 +897,6 @@ function renderBar() {
   const pageCount = d_pageCount();
   const btn = (key, label) => el("button", { class: `chip ${tool === key ? "on" : ""}`, onclick: () => setTool(key) }, label);
   const parts = [
-    el("button", { class: "chip", title: "Alejar", onclick: () => zoomBy(1 / 1.25) }, "−"),
-    el("span", { id: "zoom-label", class: "small zoom-label" }, `${Math.round(zoom * 100)}%`),
-    el("button", { class: "chip", title: "Acercar", onclick: () => zoomBy(1.25) }, "+"),
-    el("button", { class: "chip", title: "Ajustar al ancho", onclick: () => fitZoom() }, "Ajustar"),
-    el("span", { class: "muted small hint" }, "Rueda: zoom · arrastra: mover"),
     el("span", { class: "muted small" }, "· Medir:"),
     btn("SCALE2", "Escala con 2 puntos"),
     btn("RATIO", "Escala 1:N"),
@@ -1115,4 +1137,5 @@ $("refresh").addEventListener("click", async () => {
   if (current) openDocument(current);
 });
 
+wireChrome();
 start();

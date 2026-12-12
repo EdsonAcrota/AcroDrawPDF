@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AnnotationEntity::class,
         AttachmentEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class AcroDrawDatabase : RoomDatabase() {
@@ -40,6 +40,7 @@ abstract class AcroDrawDatabase : RoomDatabase() {
     abstract fun pinEventDao(): PinEventDao
     abstract fun annotationDao(): AnnotationDao
     abstract fun attachmentDao(): AttachmentDao
+    abstract fun trashDao(): TrashDao
 }
 
 /** v1 → v2: especialidades y hoja de origen del plano. Conserva los datos existentes. */

@@ -866,7 +866,7 @@ fun ViewerScreen(twoPane: Boolean, onBack: () -> Unit, viewModel: ViewerViewMode
                     selectedId = null
                     scope.launch {
                         val r = snackbar.showSnackbar("${removed.code} eliminada", actionLabel = "Deshacer")
-                        if (r == SnackbarResult.ActionPerformed) viewModel.restorePin(removed) else viewModel.purgeDeleted()
+                        if (r == SnackbarResult.ActionPerformed) viewModel.restorePin(removed)
                     }
                 },
             )

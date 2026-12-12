@@ -22,19 +22,43 @@ let session = sessionStorage.getItem("acrodraw.session") || "";
 let jwt = null;
 let jwtExp = 0;
 
-async function signIn(email, password) {
-  const res = await fetch(`${cfg.authUrl}/sign-in/email`, {
+async function signIn(email, password, name = null) {
+  const signUp = name != null;
+  const res = await fetch(`${cfg.authUrl}/${signUp ? "sign-up" : "sign-in"}/email`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify(signUp ? { name: name || email.split("@")[0], email, password } : { email, password }),
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(res.status === 401 ? "Correo o contraseña incorrectos." : body.message || `No se pudo entrar (${res.status}).`);
+  if (!res.ok) throw new Error(authError(res.status, body, signUp));
   session = body.token || res.headers.get("set-auth-token") || "";
   if (session) sessionStorage.setItem("acrodraw.session", session);
   localStorage.setItem("acrodraw.email", body.user?.email || email);
   jwt = null;
+}
+
+function authError(status, body, signUp) {
+  const code = body.code || "";
+  if (code === "USER_ALREADY_EXISTS" || code.includes("ALREADY_EXISTS")) return "Ya existe una cuenta con ese correo. Inicia sesión.";
+  if (code.includes("PASSWORD_TOO_SHORT")) return "La contraseña es muy corta (mínimo 8 caracteres).";
+  if (code.includes("INVALID_EMAIL")) return "El correo no es válido.";
+  if (!signUp && status === 401) return "Correo o contraseña incorrectos.";
+  return body.message || `No se pudo ${signUp ? "crear la cuenta" : "entrar"} (${status}).`;
+}
+
+let signUpMode = false;
+function setMode(signUp) {
+  signUpMode = signUp;
+  $("login-title").textContent = signUp ? "Crear cuenta" : "Entrar";
+  $("login-hint").textContent = signUp ? "Después podrás entrar con esta cuenta también en la app del celular." : "Usa la misma cuenta que en la app del celular.";
+  $("name-row").hidden = !signUp;
+  $("password").autocomplete = signUp ? "new-password" : "current-password";
+  $("password").minLength = signUp ? 8 : 0;
+  $("login-submit").textContent = signUp ? "Crear cuenta" : "Iniciar sesión";
+  $("mode-text").textContent = signUp ? "¿Ya tienes cuenta?" : "¿No tienes cuenta?";
+  $("mode-toggle").textContent = signUp ? "Iniciar sesión" : "Crear cuenta";
+  $("login-error").textContent = "";
 }
 
 async function signOut() {
@@ -282,11 +306,17 @@ $("login-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   $("login-error").textContent = "";
   try {
-    await signIn($("email").value.trim(), $("password").value);
+    await signIn($("email").value.trim(), $("password").value, signUpMode ? $("name").value.trim() : null);
+    setMode(false);
     await start();
   } catch (e) {
     $("login-error").textContent = e.message === "SESSION" ? "El navegador bloqueó la sesión. Permite cookies de terceros para este sitio o usa otro navegador." : e.message;
   }
+});
+
+$("mode-toggle").addEventListener("click", (ev) => {
+  ev.preventDefault();
+  setMode(!signUpMode);
 });
 
 $("setup-form").addEventListener("submit", (ev) => {

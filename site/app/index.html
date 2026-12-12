@@ -17,14 +17,16 @@
 </header>
 
 <section id="login" class="card narrow" hidden>
-  <h1>Entrar</h1>
-  <p class="muted">Usa la misma cuenta que en la app del celular.</p>
+  <h1 id="login-title">Entrar</h1>
+  <p class="muted" id="login-hint">Usa la misma cuenta que en la app del celular.</p>
   <form id="login-form">
+    <label id="name-row" hidden>Nombre <input id="name" type="text" autocomplete="name"></label>
     <label>Correo <input id="email" type="email" autocomplete="username" required></label>
     <label>Contraseña <input id="password" type="password" autocomplete="current-password" required></label>
-    <button type="submit">Iniciar sesión</button>
+    <button type="submit" id="login-submit">Iniciar sesión</button>
     <p id="login-error" class="error" role="alert"></p>
   </form>
+  <p class="muted"><span id="mode-text">¿No tienes cuenta?</span> <a href="#" id="mode-toggle">Crear cuenta</a></p>
 </section>
 
 <section id="setup" class="card narrow" hidden>

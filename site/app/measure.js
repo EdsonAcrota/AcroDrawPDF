@@ -50,3 +50,13 @@ const nf = (digits) => new Intl.NumberFormat("es-PE", { minimumFractionDigits: d
 export const formatLength = (m) => (m < 1 ? `${nf(1).format(m * 100)} cm` : `${nf(2).format(m)} m`);
 export const formatArea = (m2) => `${nf(2).format(m2)} m²`;
 export const formatValue = (type, value) => (type === "AREA" ? formatArea(value) : formatLength(value));
+
+export const scaleText = (sc) => (sc ? sc.ratioLabel || `1:${Math.round(ratioOf(sc.metersPerPoint))}` : "");
+
+/** Dónde va la etiqueta de una medición (igual que en la app y los informes). */
+export function measureAnchor(type, pts) {
+  const avg = (k) => pts.reduce((n, p) => n + p[k], 0) / pts.length;
+  if (type === "AREA") return { x: avg("x"), y: avg("y") };
+  if (type === "DISTANCE") return { x: (pts[0].x + pts.at(-1).x) / 2, y: (pts[0].y + pts.at(-1).y) / 2 };
+  return pts.at(-1);
+}

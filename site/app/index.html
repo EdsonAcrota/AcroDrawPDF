@@ -2,25 +2,46 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AcroDrawPDF · Web</title>
-<link rel="stylesheet" href="app.css?v=202612120352">
-<script src="config.js?v=202612120352"></script>
-<script type="module" src="app.js?v=202612120352"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f4e8c">
+<title>AcroDrawPDF</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%231f4e8c'/%3E%3Cpath d='M12 20s6-5.500 6-10a6 6 0 0 0-12 0c0 4.500 6 10 6 10z' fill='%23fff'/%3E%3Ccircle cx='12' cy='10' r='2.200' fill='%23f2994a'/%3E%3C/svg%3E">
+<!-- Al cambiar algo en esta carpeta sube la versión (?v=) para que los navegadores no mezclen archivos viejos. -->
+<script type="importmap">
+{ "imports": {
+  "./annot.js": "./annot.js?v=20",
+  "./core.js": "./core.js?v=20",
+  "./ficha.js": "./ficha.js?v=20",
+  "./measure.js": "./measure.js?v=20",
+  "./model.js": "./model.js?v=20",
+  "./pdf.js": "./pdf.js?v=20",
+  "./project.js": "./project.js?v=20",
+  "./report.js": "./report.js?v=20",
+  "./report-assets.js": "./report-assets.js?v=20",
+  "./reportpdf.js": "./reportpdf.js?v=20",
+  "./shell.js": "./shell.js?v=20",
+  "./ui.js": "./ui.js?v=20",
+  "./viewer.js": "./viewer.js?v=20"
+} }
+</script>
+<link rel="stylesheet" href="app.css?v=20">
+<script src="config.js?v=20"></script>
+<script type="module" src="app.js?v=20"></script>
 </head>
-<body>
+<body class="out">
 <header class="top">
-  <button id="menu-btn" class="ghost" title="Planos" aria-label="Planos" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-  <a class="brand" href="#"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>AcroDrawPDF</a>
-  <span id="avatar" class="avatar" hidden></span>
-  <span id="who" class="who"></span>
-  <button id="report-btn" class="ghost" hidden>Informe</button>
-  <button id="refresh" class="ghost" hidden>Actualizar</button>
-  <button id="logout" class="ghost" hidden>Salir</button>
+  <span id="top-back"></span>
+  <svg id="top-logo" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>
+  <div class="top-text"><h1 id="top-title">AcroDrawPDF</h1><small id="top-sub"></small></div>
+  <div id="top-actions" class="row"></div>
+  <button id="sync-state" type="button" class="sync ok" aria-label="Cuenta y nube" hidden>
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 9a4.500 4.500 0 0 1-.5 9z"/></svg>
+    <span>Guardado</span>
+  </button>
 </header>
 
-<section id="login" class="card narrow" hidden>
-  <h1 id="login-title">Entrar</h1>
+<section id="login" class="card" hidden>
+  <h2 id="login-title">Entrar</h2>
   <p class="muted" id="login-hint">Usa la misma cuenta que en la app del celular.</p>
   <form id="login-form">
     <label id="name-row" hidden>Nombre <input id="name" type="text" autocomplete="name"></label>
@@ -32,8 +53,8 @@
   <p class="muted"><span id="mode-text">¿No tienes cuenta?</span> <a href="#" id="mode-toggle">Crear cuenta</a></p>
 </section>
 
-<section id="verify" class="card narrow" hidden>
-  <h1>Confirma tu correo</h1>
+<section id="verify" class="card" hidden>
+  <h2>Confirma tu correo</h2>
   <p class="muted">Escribe el código que llegó a <strong id="verify-email"></strong>. Revisa también la carpeta de spam.</p>
   <form id="verify-form">
     <label>Código <input id="code" inputmode="numeric" autocomplete="one-time-code" required></label>
@@ -44,8 +65,8 @@
   <p class="muted"><a href="#" id="resend">Reenviar código</a> · <a href="#" id="verify-back">Volver</a></p>
 </section>
 
-<section id="setup" class="card narrow" hidden>
-  <h1>Falta la dirección de la API</h1>
+<section id="setup" class="card" hidden>
+  <h2>Falta la dirección de la API</h2>
   <p class="muted">Pega la URL de la función <code>api</code> de Neon (aparece en GitHub → Actions → «Nube (API en Neon)»).</p>
   <form id="setup-form">
     <label>Dirección <input id="api-url" type="url" placeholder="https://…compute…neon.tech" required></label>
@@ -53,24 +74,33 @@
   </form>
 </section>
 
+<main id="screen" hidden></main>
+
 <main id="workspace" hidden>
   <aside class="side">
-    <input id="doc-search" type="search" placeholder="Buscar plano…" autocomplete="off">
-    <div id="status" class="muted small"></div>
-    <nav id="projects"></nav>
+    <input id="doc-search" class="search" type="search" placeholder="Buscar plano…" aria-label="Buscar plano" autocomplete="off">
+    <nav id="side-tree"></nav>
   </aside>
+  <div id="side-shade"></div>
   <section class="viewer">
-    <div id="viewer-head" class="viewer-head"></div>
-    <div id="measure-bar" class="measure-bar"></div>
-    <div id="stage" class="stage"><div id="sizer"><div id="pages" class="pages"><p class="muted center">Elige un plano.</p></div></div></div>
-    <div class="zoombar" id="zoombar" hidden>
-      <button title="Alejar" aria-label="Alejar"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
-      <span id="zoom-label" class="zoom-label">100%</span>
-      <button title="Acercar" aria-label="Acercar"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
-      <button title="Ajustar al ancho" aria-label="Ajustar al ancho"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    <div id="stage" class="stage"><div id="sizer"><div id="pages"></div></div></div>
+    <canvas id="loupe" hidden></canvas>
+    <div id="strip" class="strip" role="group" aria-label="Páginas"></div>
+    <div class="dock">
+      <div id="toolbar" class="toolbar" hidden></div>
+      <div class="bar">
+        <button id="b-annot" type="button" class="icon-btn" title="Anotaciones (nubes, flechas, textos)"><svg viewBox="0 0 24 24"><path d="M14 4l6 6-8 8H6v-6zM4 21h16"/></svg><span>Anotar</span></button>
+        <button id="b-measure" type="button" class="icon-btn" title="Mediciones"><svg viewBox="0 0 24 24"><path d="M3 17 17 3l4 4L7 21zM8 12l2 2M11 9l2 2M14 6l2 2"/></svg><span>Medir</span></button>
+        <button id="b-pin" type="button" class="icon-btn" title="Añadir observación o RFI"><svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21zM12 7v5M9.500 9.500h5"/></svg><span>Observar</span></button>
+        <i class="sep"></i>
+        <button id="b-out" type="button" class="icon-btn wide-only" title="Alejar" aria-label="Alejar"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+        <span id="zoom-label" class="wide-only">100%</span>
+        <button id="b-in" type="button" class="icon-btn wide-only" title="Acercar" aria-label="Acercar"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+        <button id="b-fit" type="button" class="icon-btn" title="Ver la hoja completa" aria-label="Ver la hoja completa"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      </div>
     </div>
   </section>
-  <aside id="ficha" class="ficha" hidden></aside>
+  <aside id="panel" class="panel" aria-label="Observaciones"></aside>
 </main>
 </body>
 </html>

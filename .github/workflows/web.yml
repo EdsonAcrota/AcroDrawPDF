@@ -1,0 +1,21 @@
+name: Pruebas de la web
+
+on:
+  pull_request:
+    paths: [ 'site/**', 'web-tests/**', '.github/workflows/web.yml' ]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Sintaxis
+        run: for f in site/app/*.js; do node --check --input-type=module < "$f" || exit 1; done
+      - name: Reglas de datos y geometría
+        run: node --test web-tests/*.test.mjs

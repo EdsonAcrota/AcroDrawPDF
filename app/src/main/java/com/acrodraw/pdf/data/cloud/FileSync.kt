@@ -1,9 +1,13 @@
 package com.acrodraw.pdf.data.cloud
 
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.acrodraw.pdf.data.db.AcroDrawDatabase
+import com.acrodraw.pdf.data.pdf.PdfDocumentRenderer
+import com.acrodraw.pdf.data.pdf.PdfFiles
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.io.File
 import java.net.URLConnection
@@ -50,7 +54,30 @@ class FileSync @Inject constructor(
                 failed++
             }
         }
+        makeThumbnails()
         return Result(up, down, failed)
+    }
+
+    /** Los planos que llegan de la web o de otro teléfono no traen miniatura: se dibuja aquí la primera hoja. */
+    private suspend fun makeThumbnails() {
+        val docs = db.query("SELECT id, filePath, firstPage FROM documents WHERE deletedAt IS NULL").use { c ->
+            buildList { while (c.moveToNext()) add(Triple(c.getString(0), File(c.getString(1)), c.getInt(2))) }
+        }
+        for ((id, pdf, firstPage) in docs) {
+            val thumb = PdfFiles.thumbnail(context, id)
+            if (thumb.exists() || !pdf.exists()) continue
+            try {
+                PdfDocumentRenderer(pdf).use { renderer ->
+                    val image = renderer.renderPage(firstPage, 480) ?: return@use
+                    thumb.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    image.recycle()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                thumb.delete() // un PDF dañado no debe detener la sincronización
+            }
+        }
     }
 
     /** Al cambiar de cuenta se olvida qué se subió. */
